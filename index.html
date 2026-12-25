@@ -3,22 +3,31 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <meta name="theme-color" content="#f2f5ef">
-  <title>Ruk Ja — Check before you pay</title>
+  <meta name="theme-color" content="#f4f3ec">
+  <title>FamTally — Check before you pay</title>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./styles.css">
   <script type="module" src="./app.mjs"></script>
 </head>
 <body>
-  <main>
+  <main id="top">
     <header>
-      <span class="brand">Ruk Ja<span>.</span></span>
-      <span class="privacy">Stored on this device · No PIN, ever</span>
+      <a class="brand" href="#top"><span class="brand-mark"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2M3 7v11a2 2 0 0 0 2 2h14v-5m-3-6h5v6h-5a3 3 0 1 1 0-6Z"/><path d="M16 12h.1"/></svg></span>FamTally</a>
+      <span class="privacy"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="10" width="12" height="10" rx="2"/><path d="M9 10V7a3 3 0 1 1 6 0v3"/></svg>Stored on this device</span>
     </header>
-    <h1>Check before you pay.</h1>
-    <p class="intro">Scan the shop’s UPI QR, see what it leaves in your weekly budget, and decide while you still can.</p>
+    <div class="hero">
+      <div>
+        <h1>Check before<br>you pay<span>.</span></h1>
+        <p class="intro">Scan a UPI QR and see what the purchase leaves in your budget.</p>
+      </div>
+      <div class="hero-art" aria-hidden="true">
+        <div class="hero-orbit"></div>
+        <div class="hero-tile"><span>₹</span></div>
+      </div>
+    </div>
     <div class="layout">
       <section aria-labelledby="checkout-title" id="checkout-section">
+        <span class="section-icon"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4M6 12h12"/></svg></span>
         <h2 id="checkout-title" tabindex="-1">Check a UPI payment</h2>
 
         <div id="handoff" class="handoff" role="region" aria-labelledby="handoff-title" hidden>
@@ -33,15 +42,14 @@
 
         <div id="scan-area">
           <div id="scan-start">
-            <p class="muted">Point at the merchant QR, upload a screenshot, or type the UPI details.</p>
-            <div class="actions">
-              <button type="button" id="scan-camera">Scan QR with camera</button>
+            <div class="actions scan-actions">
+              <button type="button" id="scan-camera"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4M6 12h12"/></svg>Scan QR with camera</button>
               <input id="qr-file" class="visually-hidden" type="file" accept="image/*">
-              <label class="button secondary file-button" for="qr-file">Upload QR image</label>
+              <label class="button secondary file-button" for="qr-file"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4m-4 4 4-4 4 4M4 16v4h16v-4"/></svg>Upload QR image</label>
               <button type="button" id="manual-toggle" class="secondary" aria-expanded="false" aria-controls="manual-form">Enter UPI details manually</button>
               <button type="button" id="sample" class="secondary">Try the sample (₹140 food)</button>
             </div>
-            <p class="fine">Camera scanning needs permission and works on HTTPS or localhost. No camera? Upload an image or enter details manually. The sample is a demo and never touches your real budget.</p>
+            <p class="fine">Camera scanning requires permission and HTTPS or localhost.</p>
 
             <div id="camera-panel" class="camera" hidden>
               <video id="camera-video" playsinline muted aria-label="Camera preview for scanning a UPI QR"></video>
@@ -157,7 +165,8 @@
         </details>
       </section>
 
-      <section aria-labelledby="budget-title">
+      <section aria-labelledby="budget-title" id="budget-section">
+        <span class="section-icon"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2M3 7v11a2 2 0 0 0 2 2h14v-5m-3-6h5v6h-5a3 3 0 1 1 0-6Z"/><path d="M16 12h.1"/></svg></span>
         <h2 id="budget-title">Weekly budget</h2>
         <p class="muted">Resets every Monday.</p>
         <ul id="balances"></ul>
@@ -174,7 +183,8 @@
         </details>
       </section>
 
-      <section aria-labelledby="goal-title">
+      <section aria-labelledby="goal-title" id="goal-section">
+        <span class="section-icon"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><path d="M12 12h.1"/></svg></span>
         <h2 id="goal-title">Savings goal</h2>
         <p id="goal-label"></p>
         <progress id="goal-progress" aria-label="Savings goal progress"></progress>
@@ -182,12 +192,19 @@
         <p class="muted">Tracks skipped purchases as money you chose to keep. It never moves money or records a spend.</p>
       </section>
 
-      <section aria-labelledby="activity-title">
+      <section aria-labelledby="activity-title" id="activity-section">
+        <span class="section-icon"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16"/><path d="M8 4v4m8 2v4m-6 2v4"/></svg></span>
         <h2 id="activity-title">Recent activity</h2>
         <ul id="activity" class="activity-list"></ul>
         <p class="muted" id="empty">Confirmed spends and skipped purchases will appear here.</p>
       </section>
     </div>
+    <nav class="app-nav" aria-label="FamTally sections">
+      <a href="#budget-section"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2M3 7v11a2 2 0 0 0 2 2h14v-5m-3-6h5v6h-5a3 3 0 1 1 0-6Z"/><path d="M16 12h.1"/></svg><span>Budget</span></a>
+      <a href="#checkout-section" class="nav-scan"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4M6 12h12"/></svg><span>Scan</span></a>
+      <a href="#activity-section"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16"/><path d="M8 4v4m8 2v4m-6 2v4"/></svg><span>Activity</span></a>
+      <a href="#goal-section"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><path d="M12 12h.1"/></svg><span>Goal</span></a>
+    </nav>
   </main>
   <script src="./vendor/jsQR.js"></script>
 </body>

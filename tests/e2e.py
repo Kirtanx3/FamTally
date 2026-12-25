@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end checks for Ruk Ja using Playwright.
+"""End-to-end checks for FamTally using Playwright.
 
 Run with:
     PYTHONPATH=/tmp/opencode/pylibs python3 tests/e2e.py [chromium|firefox]
@@ -345,14 +345,14 @@ def test_sample_isolation(browser):
     page.click("#continue")
     check("sample opening panel", text(page, "#handoff-title") == "Simulated handoff", text(page, "#handoff-title"))
     check("sample opening says simulation", "No app opened" in text(page, "#handoff-fine"), text(page, "#handoff-fine"))
-    page.locator("#handoff-actions button", has_text="Simulate returning to Ruk Ja").click()
+    page.locator("#handoff-actions button", has_text="Simulate returning to FamTally").click()
     check("sample returned panel", text(page, "#handoff-title") == "Payment not verified")
     check("sample returned copy", "doesn’t confirm payment" in text(page, "#handoff-copy"), text(page, "#handoff-copy"))
     page.locator("#handoff-actions button", has_text="Cancel").click()
     check("sample cancel returns to decision", page.locator("#result").is_visible() and "₹50.00 over" in text(page, "#balance-after"))
     check("sample cancel records nothing", "₹0.00 of ₹2,000.00 tracked" in text(page, "#goal-label"))
     page.click("#continue")
-    page.locator("#handoff-actions button", has_text="Simulate returning to Ruk Ja").click()
+    page.locator("#handoff-actions button", has_text="Simulate returning to FamTally").click()
     page.evaluate("const b = [...document.querySelectorAll('#handoff-actions button')].find(x => x.textContent === 'Mark as paid'); b.click(); b.click();")
     page.wait_for_timeout(100)
     check("sample paid status", "Sample · Spend recorded as user-confirmed" in text(page, "#status"), text(page, "#status"))
@@ -430,7 +430,7 @@ def test_existing_data_compatibility(browser):
 
 
 def test_return_without_reload(browser):
-    print("return to Ruk Ja without reload (simulated app switch)")
+    print("return to FamTally without reload (simulated app switch)")
     context, page, errors = fresh(browser)
     upload(page, "fixed-140.png")
     page.click("#details-form button[type=submit]")

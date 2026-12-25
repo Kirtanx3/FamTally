@@ -334,14 +334,14 @@ function showDetails(payment, source, label) {
         : `Not in ${sourceWord} — enter it below`;
 
   const notes = [];
-  if (payment.signed) notes.push(`Signed ${sourceWord}: Ruk Ja hands this payment link to your UPI app exactly as scanned.`);
+  if (payment.signed) notes.push(`Signed ${sourceWord}: FamTally hands this payment link to your UPI app exactly as scanned.`);
   if (payment.fixedAmount) notes.push(`The amount is fixed by the ${sourceWord} and can’t be changed here.`);
   if (payment.note) notes.push(`Note from QR: ${payment.note}`);
   if (!payment.pn) notes.push('Payee name wasn’t in the QR; the name you enter is only for your budget.');
-  if (isManual) notes.push('No QR scanned. Ruk Ja builds the UPI link from these details.');
+  if (isManual) notes.push('No QR scanned. FamTally builds the UPI link from these details.');
   if (isSample) notes.push('Sample only. Nothing here touches your real budget or opens a real UPI app.');
-  if (source === 'qr' && !payment.fixedAmount && !payment.signed) notes.push(`No amount in this ${sourceWord}. Ruk Ja adds the amount you enter to the original payment link.`);
-  if (source === 'qr' && payment.signed && !payment.fixedAmount) notes.push(`This signed ${sourceWord} has no amount. Ruk Ja can’t add one without breaking the signature, so checkout will be manual.`);
+  if (source === 'qr' && !payment.fixedAmount && !payment.signed) notes.push(`No amount in this ${sourceWord}. FamTally adds the amount you enter to the original payment link.`);
+  if (source === 'qr' && payment.signed && !payment.fixedAmount) notes.push(`This signed ${sourceWord} has no amount. FamTally can’t add one without breaking the signature, so checkout will be manual.`);
   get('details-note').textContent = notes.join(' ');
   get('details-note').hidden = notes.length === 0;
 
@@ -819,16 +819,16 @@ function showOpening() {
   get('handoff-eyebrow').textContent = handoff.sample ? 'Simulated UPI app' : 'Opening UPI app';
   get('handoff-title').textContent = handoff.sample ? 'Simulated handoff' : 'Opening your UPI app…';
   get('handoff-copy').textContent = handoff.sample
-    ? 'In a real handoff, your UPI app would open with the payment details below. Ruk Ja never asks for your PIN.'
+    ? 'In a real handoff, your UPI app would open with the payment details below. FamTally never asks for your PIN.'
     : 'Your UPI app should open with the payment details below. Enter your UPI PIN only inside that app.';
   renderSummary(get('handoff-summary'), handoff.purchase);
   get('handoff-fine').textContent = handoff.sample
     ? 'This is a simulation. No app opened and no money moved.'
-    : 'If nothing opens, Ruk Ja will show manual checkout details in a moment.';
+    : 'If nothing opens, FamTally will show manual checkout details in a moment.';
 
   const actions = [];
   if (handoff.sample) {
-    actions.push(actionButton('Simulate returning to Ruk Ja', '', () => showReturned()));
+    actions.push(actionButton('Simulate returning to FamTally', '', () => showReturned()));
     actions.push(actionButton('Cancel', 'secondary', cancelHandoff));
   } else {
     actions.push(actionButton('Cancel', 'secondary', cancelHandoff));
@@ -851,7 +851,7 @@ function showManualHandoff(reason) {
   get('handoff-title').textContent = 'Pay manually in your UPI app';
   get('handoff-copy').textContent = reason || handoff.handoffResult?.message || 'Open your UPI app and pay using the details below. Then come back and mark it as paid.';
   renderSummary(get('handoff-summary'), handoff.purchase);
-  get('handoff-fine').textContent = 'Ruk Ja can’t verify the payment. Enter your UPI PIN only inside your UPI app. Mark as paid only if your app shows success.';
+  get('handoff-fine').textContent = 'FamTally can’t verify the payment. Enter your UPI PIN only inside your UPI app. Mark as paid only if your app shows success.';
 
   const actions = [];
   const canRetry = !handoff.sample && handoff.handoffResult?.ok;
@@ -876,9 +876,9 @@ function showReturned() {
   get('handoff-eyebrow').textContent = handoff.sample ? 'Simulated return' : 'Welcome back';
   get('handoff-title').textContent = 'Payment not verified';
   const restored = handoff.restored ? 'Your pending check was restored after reload. ' : '';
-  get('handoff-copy').textContent = `${restored}Opening a UPI app or returning to Ruk Ja doesn’t confirm payment. If your UPI app shows the payment succeeded, mark it as paid. Otherwise cancel — nothing is recorded until you choose.`;
+  get('handoff-copy').textContent = `${restored}Opening a UPI app or returning to FamTally doesn’t confirm payment. If your UPI app shows the payment succeeded, mark it as paid. Otherwise cancel — nothing is recorded until you choose.`;
   renderSummary(get('handoff-summary'), handoff.purchase);
-  get('handoff-fine').textContent = 'Marking as paid records a spend labeled “user-confirmed” in this week’s budget. Ruk Ja never asks for your UPI PIN.';
+  get('handoff-fine').textContent = 'Marking as paid records a spend labeled “user-confirmed” in this week’s budget. FamTally never asks for your UPI PIN.';
 
   const actions = [
     actionButton('Mark as paid', '', markPaid),
@@ -914,11 +914,11 @@ function navigateToUpi(uri) {
   try {
     if (isMobileDevice()) {
       // On phones, hand off in the same tab so returning to the browser lands
-      // back on Ruk Ja and the "Mark as paid / Cancel" panel.
+      // back on FamTally and the "Mark as paid / Cancel" panel.
       window.location.href = uri;
       return true;
     }
-    // On desktop, open the UPI link in a new tab/window so the Ruk Ja tab stays
+    // On desktop, open the UPI link in a new tab/window so the FamTally tab stays
     // alive and interactive. Some desktop browsers leave the current tab stuck
     // on a pending external-protocol navigation when a upi:// link is opened
     // in place, which would make the manual-checkout fallback impossible to tap.
