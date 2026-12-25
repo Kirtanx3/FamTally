@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="theme-color" content="#f4f3ec">
-  <title>FamTally — Check before you pay</title>
+  <title>FamTally — Monthly household budget</title>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./styles.css">
   <script type="module" src="./app.mjs"></script>
@@ -18,7 +18,7 @@
     <div class="hero">
       <div>
         <h1>Check before<br>you pay<span>.</span></h1>
-        <p class="intro">Scan a UPI QR and see what the purchase leaves in your budget.</p>
+        <p class="intro">Scan a UPI QR and see what the purchase leaves in your monthly household budget.</p>
       </div>
       <div class="hero-art" aria-hidden="true">
         <div class="hero-orbit"></div>
@@ -47,7 +47,7 @@
               <input id="qr-file" class="visually-hidden" type="file" accept="image/*">
               <label class="button secondary file-button" for="qr-file"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4m-4 4 4-4 4 4M4 16v4h16v-4"/></svg>Upload QR image</label>
               <button type="button" id="manual-toggle" class="secondary" aria-expanded="false" aria-controls="manual-form">Enter UPI details manually</button>
-              <button type="button" id="sample" class="secondary">Try the sample (₹140 food)</button>
+              <button type="button" id="sample" class="secondary">Try the sample (₹140 bakery)</button>
             </div>
             <p class="fine">Camera scanning requires permission and HTTPS or localhost.</p>
 
@@ -70,7 +70,11 @@
               <summary>Try synthetic demo QR codes</summary>
               <p class="fine">These test images run through the same decoder as an uploaded QR. They are not real merchants.</p>
               <div class="actions">
-                <button type="button" class="secondary demo-qr" data-demo="fixed-140">Fixed ₹140 · Campus Café</button>
+                <button type="button" class="secondary demo-qr" data-demo="bakery-140">Bakery ₹140 · Sunrise Bakery</button>
+                <button type="button" class="secondary demo-qr" data-demo="petrol-500">Petrol ₹500 · Shree Petrol Pump</button>
+                <button type="button" class="secondary demo-qr" data-demo="electricity-1200">Electricity ₹1,200 · City Electricity Board</button>
+                <button type="button" class="secondary demo-qr" data-demo="grocery-850">Groceries ₹850 · Green Basket</button>
+                <button type="button" class="secondary demo-qr" data-demo="fixed-140">Café ₹140 · Campus Café</button>
                 <button type="button" class="secondary demo-qr" data-demo="no-amount">No amount · Chai Point</button>
                 <button type="button" class="secondary demo-qr" data-demo="signed-fixed">Signed fixed ₹99</button>
                 <button type="button" class="secondary demo-qr" data-demo="invalid-link">Invalid · website link</button>
@@ -123,6 +127,7 @@
               <div>
                 <label for="category">Category</label>
                 <select id="category"></select>
+                <p class="fine" id="category-hint"></p>
               </div>
             </div>
             <div class="actions">
@@ -151,34 +156,68 @@
 
         <p id="status" role="status" tabindex="-1"></p>
 
-        <details id="quick-check">
-          <summary>Quick check without a UPI QR</summary>
-          <form id="purchase">
-            <label for="merchant">Shop</label>
-            <input id="merchant" maxlength="100" placeholder="e.g. Campus Café" required>
+        <details id="log-expense">
+          <summary>Log cash or an already-paid expense</summary>
+          <p class="fine">Use this for cash, card or UPI payments you already made. It records the expense immediately.</p>
+          <form id="log-form" novalidate>
+            <label for="log-merchant">Shop or description</label>
+            <input id="log-merchant" maxlength="100" autocomplete="off" placeholder="e.g. Sunrise Bakery">
             <div class="row">
-              <div><label for="quick-amount">Amount (₹)</label><input id="quick-amount" inputmode="decimal" placeholder="0.00" required></div>
-              <div><label for="quick-category">Category</label><select id="quick-category"></select></div>
+              <div>
+                <label for="log-amount">Amount (₹)</label>
+                <input id="log-amount" inputmode="decimal" autocomplete="off" placeholder="0.00" maxlength="12">
+              </div>
+              <div>
+                <label for="log-category">Category</label>
+                <select id="log-category"></select>
+                <p class="fine" id="log-category-hint"></p>
+              </div>
             </div>
-            <div class="actions"><button type="submit">Check budget</button></div>
+            <div class="row">
+              <div>
+                <label for="log-method">Payment method</label>
+                <select id="log-method">
+                  <option value="cash">Cash</option>
+                  <option value="already-paid">Already paid (UPI / card / other)</option>
+                </select>
+              </div>
+              <div>
+                <label for="log-date">Date</label>
+                <input id="log-date" type="date">
+              </div>
+            </div>
+            <div class="actions"><button type="submit">Log expense</button></div>
+            <p id="log-error" class="error" role="alert" hidden></p>
           </form>
         </details>
       </section>
 
       <section aria-labelledby="budget-title" id="budget-section">
         <span class="section-icon"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2M3 7v11a2 2 0 0 0 2 2h14v-5m-3-6h5v6h-5a3 3 0 1 1 0-6Z"/><path d="M16 12h.1"/></svg></span>
-        <h2 id="budget-title">Weekly budget</h2>
-        <p class="muted">Resets every Monday.</p>
-        <ul id="balances"></ul>
-        <details><summary>Edit limits and goal</summary>
+        <div class="section-head">
+          <h2 id="budget-title">Monthly budget</h2>
+          <span class="month-pill" id="budget-month"></span>
+        </div>
+        <p class="muted" id="budget-subtitle">Resets on the 1st of each month.</p>
+        <div class="budget-summary" id="budget-summary">
+          <div><span>Monthly budget</span><strong id="household-limit"></strong></div>
+          <div><span>Spent</span><strong id="household-spent"></strong></div>
+          <div><span>Remaining</span><strong id="household-remaining"></strong></div>
+        </div>
+        <progress id="household-progress" class="budget-progress" aria-label="Household monthly budget used"></progress>
+        <ul id="balances" class="budget-list"></ul>
+        <details id="budget-settings">
+          <summary id="budget-settings-summary">Edit monthly limits and goal</summary>
+          <p class="setup-note" id="budget-setup-note" hidden></p>
           <form id="settings">
+            <p class="fine">Set a monthly limit for every category. Use 0 if you don’t budget for it.</p>
             <div id="limits"></div>
             <label for="goal-name">Savings goal</label>
             <input id="goal-name" maxlength="60" required>
             <label for="goal-target">Goal target (₹)</label>
             <input id="goal-target" inputmode="decimal" required>
-            <button type="submit">Save settings</button>
-            <p id="settings-status" role="status"></p>
+            <button type="submit">Save monthly budget</button>
+            <p id="settings-status" role="status" tabindex="-1"></p>
           </form>
         </details>
       </section>
@@ -195,6 +234,10 @@
       <section aria-labelledby="activity-title" id="activity-section">
         <span class="section-icon"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16"/><path d="M8 4v4m8 2v4m-6 2v4"/></svg></span>
         <h2 id="activity-title">Recent activity</h2>
+        <div class="activity-filter">
+          <label for="activity-month">Month</label>
+          <select id="activity-month"></select>
+        </div>
         <ul id="activity" class="activity-list"></ul>
         <p class="muted" id="empty">Confirmed spends and skipped purchases will appear here.</p>
       </section>

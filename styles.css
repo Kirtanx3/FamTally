@@ -257,3 +257,46 @@ button, .button { gap: 8px; border-radius: 12px; }
   html { scroll-behavior: auto; }
   .hero-tile, #result:not([hidden]), #handoff:not([hidden]), #details-form:not([hidden]), #manual-form:not([hidden]) { animation: none; }
 }
+
+/* Monthly household budget */
+.section-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
+.section-head h2 { margin: 0; }
+.month-pill { display: inline-block; background: #fff; border: 1px solid #c9d9c0; border-radius: 999px; padding: 3px 10px; font-size: .78rem; font-weight: 700; color: var(--green); white-space: nowrap; }
+#budget-subtitle { margin-bottom: 10px; }
+.budget-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin: 10px 0 8px; }
+.budget-summary div { background: #fff; border: 1px solid #d6e2ce; border-radius: 12px; padding: 10px 12px; min-width: 0; }
+.budget-summary span { display: block; color: #4c6258; font-size: .78rem; }
+.budget-summary strong { display: block; margin-top: 2px; font-size: 1.05rem; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.budget-summary .over-budget { color: #9a3218; }
+.budget-progress { height: 10px; margin: 8px 0 4px; }
+progress.over-budget { accent-color: #9a3218; }
+.budget-list { list-style: none; padding: 0; margin: 8px 0 0; }
+.budget-row { padding: 12px 0; border-bottom: 1px solid #d6e2ce; font-variant-numeric: tabular-nums; }
+.budget-row:last-child { border-bottom: 0; }
+.budget-row-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.budget-row-top strong { font-size: .95rem; }
+.budget-left { font-weight: 700; white-space: nowrap; }
+.budget-left.over-budget { color: #9a3218; }
+.budget-row-meta { display: flex; justify-content: space-between; gap: 8px; color: #4c6258; font-size: .8rem; margin: 3px 0 6px; }
+.budget-row progress { display: block; height: 8px; margin: 0; }
+.setup-note { background: #fff3d6; border-left: 4px solid #d99a2b; border-radius: 8px; padding: 9px 11px; font-size: .85rem; margin: 10px 0; }
+#budget-settings { margin-top: 14px; }
+#budget-settings form { margin-top: 8px; }
+#budget-settings .fine { margin-bottom: 4px; }
+#settings-status:not(:empty) { background: #eef6ef; border-radius: 8px; padding: 9px 11px; }
+#settings-status:focus { outline: none; }
+#settings-status:focus-visible { outline: 3px solid #a14113; outline-offset: 3px; }
+
+/* Activity month filter */
+.activity-filter { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0 4px; }
+.activity-filter label { margin: 0; color: #4c6258; font-size: .85rem; font-weight: 650; }
+.activity-filter select { width: auto; flex: 1 1 170px; min-height: 40px; padding: 6px 8px; }
+.tag-cash { background: #e8f0fb; color: #1f4e8c; }
+.tag-already { background: #f0e8fb; color: #5b2d8c; }
+
+/* Manual expense log */
+#log-expense { margin-top: 16px; border-top: 1px solid #e6ede4; padding-top: 12px; }
+#log-expense form { margin-top: 8px; }
+#log-expense .actions { margin-top: 12px; }
+#log-expense .fine { margin-top: 4px; }
+#log-error { margin-top: 12px; }

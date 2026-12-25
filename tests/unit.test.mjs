@@ -1,13 +1,50 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { categories, parseAmount, remaining, savedTotal, goalPercent, startOfWeek } from '../budget.mjs';
+import {
+  categories,
+  suggestedLimits,
+  legacyCategoryMap,
+  parseAmount,
+  startOfMonth,
+  endOfMonth,
+  monthKey,
+  monthLabel,
+  entriesInMonth,
+  spentInMonth,
+  remaining,
+  householdTotals,
+  savedTotal,
+  goalPercent,
+  suggestCategory,
+} from '../budget.mjs';
 import { parseUpiUri, buildHandoff, createManualPayment, isValidVpa } from '../upi.mjs';
 
 const baseState = () => ({
-  limits: { Food: 50000, Travel: 35000, Shopping: 30000, Other: 20000 },
+  version: 2,
+  limitsConfigured: true,
+  limits: { ...suggestedLimits },
   goal: { name: 'Weekend trip', target: 200000 },
   entries: [],
+});
+
+test('household categories and suggested monthly limits are defined', () => {
+  assert.deepEqual(categories, [
+    'Groceries & Bakery',
+    'Fuel',
+    'Bills',
+    'Household',
+    'Eating Out',
+    'Transport',
+    'Health',
+    'School & Kids',
+    'Personal Care',
+    'Other',
+  ]);
+  for (const category of categories) {
+    assert.ok(Number.isInteger(suggestedLimits[category]) && suggestedLimits[category] > 0, category);
+  }
+  assert.equal(suggestedLimits['Groceries & Bakery'], 500000);
 });
 
 test('parseAmount keeps the existing rules', () => {
@@ -25,40 +62,128 @@ test('parseAmount keeps the existing rules', () => {
   assert.equal(parseAmount(null), null);
 });
 
-test('remaining counts only paid entries in the current week', () => {
-  const now = new Date('2026-12-25T12:00:00');
-  const monday = startOfWeek(now);
+test('calendar-month boundaries and labels are local-time based', () => {
+  const december = new Date(2026, 11, 15, 12, 0, 0);
+  assert.equal(startOfMonth(december), new Date(2026, 11, 1, 0, 0, 0, 0).getTime());
+  assert.equal(endOfMonth(december), new Date(2027, 0, 1, 0, 0, 0, 0).getTime());
+  assert.equal(monthKey(december), '2026-12');
+  assert.equal(monthLabel(december), 'December 2026');
+  assert.equal(monthLabel('2027-01'), 'January 2027');
+
+  const february = new Date(2028, 1, 10, 9, 0, 0);
+  assert.equal(endOfMonth(february), new Date(2028, 2, 1, 0, 0, 0, 0).getTime());
+  assert.equal(monthKey(february), '2028-02');
+});
+
+test('remaining counts only paid entries in the current calendar month', () => {
+  const now = new Date(2026, 11, 25, 12, 0, 0);
   const state = baseState();
   state.entries = [
-    { kind: 'paid', category: 'Food', amount: 41000, time: monday + 1000 },
-    { kind: 'skipped', category: 'Food', amount: 14000, time: monday + 2000 },
-    { kind: 'paid', category: 'Food', amount: 9999, time: monday - 1000 },
-    { kind: 'paid', category: 'Travel', amount: 5000, time: monday + 3000 },
+    { kind: 'paid', category: 'Groceries & Bakery', amount: 14000, time: new Date(2026, 11, 2, 10, 0, 0).getTime() },
+    { kind: 'skipped', category: 'Groceries & Bakery', amount: 50000, time: new Date(2026, 11, 3, 10, 0, 0).getTime() },
+    { kind: 'paid', category: 'Groceries & Bakery', amount: 9999, time: new Date(2026, 10, 30, 23, 59, 0).getTime() },
+    { kind: 'paid', category: 'Groceries & Bakery', amount: 8888, time: new Date(2027, 0, 1, 0, 0, 0).getTime() },
+    { kind: 'paid', category: 'Fuel', amount: 5000, time: new Date(2026, 11, 4, 10, 0, 0).getTime() },
   ];
-  assert.equal(remaining(state, 'Food', now), 9000);
-  assert.equal(remaining(state, 'Travel', now), 30000);
-  assert.equal(remaining(state, 'Shopping', now), 30000);
+  assert.equal(spentInMonth(state, 'Groceries & Bakery', now), 14000);
+  assert.equal(remaining(state, 'Groceries & Bakery', now), 486000);
+  assert.equal(spentInMonth(state, 'Fuel', now), 5000);
+  assert.equal(remaining(state, 'Fuel', now), 295000);
+  assert.equal(remaining(state, 'Bills', now), 400000);
+  assert.equal(entriesInMonth(state, now).length, 3);
+});
+
+test('remaining returns null when a category has no configured limit', () => {
+  const state = baseState();
+  delete state.limits.Fuel;
+  assert.equal(remaining(state, 'Fuel', new Date(2026, 11, 15)), null);
+});
+
+test('household totals sum limits and all paid entries in the month', () => {
+  const now = new Date(2026, 11, 25, 12, 0, 0);
+  const state = baseState();
+  state.entries = [
+    { kind: 'paid', category: 'Groceries & Bakery', amount: 14000, time: new Date(2026, 11, 2, 10, 0, 0).getTime() },
+    { kind: 'paid', category: 'Fuel', amount: 50000, time: new Date(2026, 11, 4, 10, 0, 0).getTime() },
+    { kind: 'skipped', category: 'Bills', amount: 120000, time: new Date(2026, 11, 5, 10, 0, 0).getTime() },
+    { kind: 'paid', category: 'Bills', amount: 120000, time: new Date(2026, 10, 5, 10, 0, 0).getTime() },
+  ];
+  const totals = householdTotals(state, now);
+  assert.equal(totals.limit, 2300000);
+  assert.equal(totals.spent, 64000);
+  assert.equal(totals.remaining, 2236000);
 });
 
 test('skipping never changes a category balance and adds to the goal', () => {
-  const now = new Date('2026-12-25T12:00:00');
+  const now = new Date(2026, 11, 25, 12, 0, 0);
   const state = baseState();
-  state.entries = [{ kind: 'paid', category: 'Food', amount: 41000, time: now.getTime() - 1000 }];
-  const before = remaining(state, 'Food', now);
-  const skipped = { ...state, entries: [{ kind: 'skipped', category: 'Food', amount: 14000, time: now.getTime() }, ...state.entries] };
-  assert.equal(remaining(skipped, 'Food', now), before);
+  state.entries = [{ kind: 'paid', category: 'Groceries & Bakery', amount: 14000, time: now.getTime() - 1000 }];
+  const before = remaining(state, 'Groceries & Bakery', now);
+  const skipped = {
+    ...state,
+    entries: [{ kind: 'skipped', category: 'Groceries & Bakery', amount: 14000, time: now.getTime() }, ...state.entries],
+  };
+  assert.equal(remaining(skipped, 'Groceries & Bakery', now), before);
+  assert.equal(spentInMonth(skipped, 'Groceries & Bakery', now), 14000);
   assert.equal(savedTotal(skipped), 14000);
   assert.equal(goalPercent(skipped), 7);
   assert.equal(savedTotal(state), 0);
 });
 
-test('sample numbers: ₹140 food with ₹90 remaining goes ₹50 over', () => {
-  const now = new Date('2026-12-25T12:00:00');
+test('demo numbers: ₹5,000 groceries budget and a ₹140 bakery purchase', () => {
+  const now = new Date(2026, 11, 25, 12, 0, 0);
   const state = baseState();
-  state.entries = [{ kind: 'paid', category: 'Food', amount: 41000, time: now.getTime() - 1000 }];
-  const before = remaining(state, 'Food', now);
-  assert.equal(before, 9000);
-  assert.equal(before - 14000, -5000);
+  state.limits['Groceries & Bakery'] = 500000;
+  const before = remaining(state, 'Groceries & Bakery', now);
+  assert.equal(before, 500000);
+  const after = {
+    ...state,
+    entries: [{ kind: 'paid', category: 'Groceries & Bakery', amount: 14000, time: now.getTime() }],
+  };
+  assert.equal(spentInMonth(after, 'Groceries & Bakery', now), 14000);
+  assert.equal(remaining(after, 'Groceries & Bakery', now), 486000);
+  const totals = householdTotals(after, now);
+  assert.equal(totals.spent, 14000);
+  assert.equal(totals.remaining, totals.limit - 14000);
+});
+
+test('the next calendar month starts with fresh spending totals while old entries remain', () => {
+  const december = new Date(2026, 11, 25, 12, 0, 0);
+  const january = new Date(2027, 0, 5, 12, 0, 0);
+  const state = baseState();
+  state.entries = [
+    { kind: 'paid', category: 'Groceries & Bakery', amount: 14000, time: new Date(2026, 11, 15, 12, 0, 0).getTime() },
+  ];
+  assert.equal(spentInMonth(state, 'Groceries & Bakery', december), 14000);
+  assert.equal(remaining(state, 'Groceries & Bakery', december), 486000);
+  assert.equal(spentInMonth(state, 'Groceries & Bakery', january), 0);
+  assert.equal(remaining(state, 'Groceries & Bakery', january), 500000);
+  assert.equal(householdTotals(state, january).spent, 0);
+  assert.equal(entriesInMonth(state, december).length, 1);
+  assert.equal(entriesInMonth(state, january).length, 0);
+  assert.equal(state.entries.length, 1);
+});
+
+test('legacy weekly categories map to household categories', () => {
+  assert.equal(legacyCategoryMap.Food, 'Eating Out');
+  assert.equal(legacyCategoryMap.Travel, 'Transport');
+  assert.equal(legacyCategoryMap.Shopping, 'Household');
+  assert.equal(legacyCategoryMap.Other, 'Other');
+});
+
+test('suggestCategory recognises bakeries, petrol stations and other household payees', () => {
+  assert.equal(suggestCategory('Sunrise Bakery').category, 'Groceries & Bakery');
+  assert.equal(suggestCategory('Shree Petrol Pump').category, 'Fuel');
+  assert.equal(suggestCategory('City Electricity Board').category, 'Bills');
+  assert.equal(suggestCategory('Campus Café').category, 'Eating Out');
+  assert.equal(suggestCategory('City Book Store').category, 'School & Kids');
+  assert.equal(suggestCategory('Corner Kirana').category, 'Groceries & Bakery');
+  assert.equal(suggestCategory('Green Basket Groceries').category, 'Groceries & Bakery');
+  assert.equal(suggestCategory('City Power').category, 'Bills');
+  assert.equal(suggestCategory('Corner Shop'), null);
+  assert.equal(suggestCategory('Seashell Store'), null);
+  assert.equal(suggestCategory('', null, undefined), null);
+  assert.equal(suggestCategory('Bakery', 'bread and cakes').category, 'Groceries & Bakery');
 });
 
 test('parseUpiUri reads a fixed-amount merchant QR', () => {
@@ -217,8 +342,4 @@ test('VPA validation accepts common handles and rejects malformed ones', () => {
   for (const vpa of ['', 'shop', '@ybl', 'shop@', 'shop@@ybl', 'shop@y', 'shop name@ybl', 'shop@ybl/path']) {
     assert.equal(isValidVpa(vpa), false, vpa);
   }
-});
-
-test('categories stay unchanged', () => {
-  assert.deepEqual(categories, ['Food', 'Travel', 'Shopping', 'Other']);
 });

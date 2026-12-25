@@ -15,6 +15,11 @@ OUT = ROOT / "demo-qr"
 PAYLOADS = {
     # Fixed amount, unsigned: the happy path for the ₹140 Campus Café demo.
     "fixed-140": "upi://pay?pa=campus.cafe@okaxis&pn=Campus%20Caf%C3%A9&am=140.00&cu=INR&tn=Filter%20coffee%20and%20sandwich",
+    # Household demo QRs: bakery -> Groceries & Bakery, petrol -> Fuel, power -> Bills.
+    "bakery-140": "upi://pay?pa=sunrise.bakery@okaxis&pn=Sunrise%20Bakery&am=140.00&cu=INR&tn=Bread%20and%20cakes",
+    "petrol-500": "upi://pay?pa=shree.petrol@okhdfcbank&pn=Shree%20Petrol%20Pump&am=500.00&cu=INR&tn=Diesel",
+    "electricity-1200": "upi://pay?pa=city.power@okicici&pn=City%20Electricity%20Board&am=1200.00&cu=INR&tn=Electricity%20bill",
+    "grocery-850": "upi://pay?pa=green.basket@ybl&pn=Green%20Basket%20Groceries&am=850.00&cu=INR&tn=Monthly%20groceries",
     # No amount, unsigned: Ruk Ja must ask for an amount and append it on handoff.
     "no-amount": "upi://pay?pa=chai.point@ybl&pn=Chai%20Point&cu=INR&tn=Cutting%20chai",
     # Fixed amount + fake signature: handoff must be byte-for-byte the original.

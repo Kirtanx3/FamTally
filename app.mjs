@@ -1,4 +1,17 @@
-import { categories, parseAmount, remaining, savedTotal, goalPercent } from './budget.mjs';
+import {
+  categories,
+  suggestedLimits,
+  legacyCategoryMap,
+  parseAmount,
+  remaining,
+  spentInMonth,
+  householdTotals,
+  monthKey,
+  monthLabel,
+  savedTotal,
+  goalPercent,
+  suggestCategory,
+} from './budget.mjs';
 import { parseUpiUri, buildHandoff, createManualPayment } from './upi.mjs';
 
 const get = id => document.getElementById(id);
@@ -10,36 +23,71 @@ const balanceLabel = paise => paise < 0 ? `${money(-paise)} over` : `${money(pai
 const amountText = paise => (paise / 100).toFixed(2);
 const clone = value => (typeof structuredClone === 'function' ? structuredClone(value) : JSON.parse(JSON.stringify(value)));
 const newId = () => (globalThis.crypto?.randomUUID?.() ?? `p-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+const slug = value => value.toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
-const SAMPLE_URI = 'upi://pay?pa=campus.cafe@okaxis&pn=Campus%20Caf%C3%A9&am=140.00&cu=INR&tn=Sample%20filter%20coffee';
+const SAMPLE_URI = 'upi://pay?pa=sunrise.bakery@okaxis&pn=Sunrise%20Bakery&am=140.00&cu=INR&tn=Bread%20and%20cakes';
+const SAMPLE_CATEGORY = 'Groceries & Bakery';
 const HANDOFF_FALLBACK_MS = 2500;
 
 const defaults = {
-  limits: { Food: 50000, Travel: 35000, Shopping: 30000, Other: 20000 },
+  version: 2,
+  limitsConfigured: false,
+  limits: clone(suggestedLimits),
   goal: { name: 'Weekend trip', target: 200000 },
   entries: [],
 };
 
+function normalizeEntry(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  if (typeof entry.merchant !== 'string') return null;
+  if (!Number.isInteger(entry.amount) || entry.amount <= 0) return null;
+  if (entry.kind !== 'paid' && entry.kind !== 'skipped') return null;
+  if (!Number.isFinite(entry.time)) return null;
+
+  let category = entry.category;
+  let legacyCategory = entry.legacyCategory;
+  if (!categories.includes(category)) {
+    const mapped = legacyCategoryMap[category] ?? 'Other';
+    if (typeof category === 'string' && category) legacyCategory = category;
+    category = mapped;
+  }
+  return { ...entry, category, ...(legacyCategory ? { legacyCategory } : {}) };
+}
+
 function normalizeState(raw) {
   if (!raw || typeof raw !== 'object') return null;
-  const limits = {};
-  for (const category of categories) {
-    const value = raw.limits?.[category];
-    limits[category] = Number.isInteger(value) && value >= 0 ? value : defaults.limits[category];
-  }
   const goal = {
     name: typeof raw.goal?.name === 'string' && raw.goal.name.trim() ? raw.goal.name.trim().slice(0, 60) : defaults.goal.name,
     target: Number.isInteger(raw.goal?.target) && raw.goal.target > 0 ? raw.goal.target : defaults.goal.target,
   };
-  const entries = Array.isArray(raw.entries) ? raw.entries.filter(entry =>
-    entry && typeof entry === 'object' &&
-    typeof entry.merchant === 'string' &&
-    Number.isInteger(entry.amount) && entry.amount > 0 &&
-    categories.includes(entry.category) &&
-    (entry.kind === 'paid' || entry.kind === 'skipped') &&
-    Number.isFinite(entry.time)
-  ).map(entry => ({ ...entry })) : [];
-  return { limits, goal, entries };
+  const entries = Array.isArray(raw.entries) ? raw.entries.map(normalizeEntry).filter(Boolean) : [];
+
+  const limits = {};
+  let allLimitsValid = true;
+  for (const category of categories) {
+    const value = raw.limits?.[category];
+    if (Number.isInteger(value) && value >= 0) limits[category] = value;
+    else {
+      limits[category] = suggestedLimits[category];
+      allLimitsValid = false;
+    }
+  }
+  const limitsConfigured = raw.limitsConfigured === true && allLimitsValid;
+
+  let legacyLimits;
+  const hasLegacyKeys = raw.limits && typeof raw.limits === 'object' &&
+    Object.keys(raw.limits).some(key => key in legacyCategoryMap && !categories.includes(key));
+  if (raw.legacyLimits && typeof raw.legacyLimits === 'object') legacyLimits = raw.legacyLimits;
+  else if (hasLegacyKeys) legacyLimits = raw.limits;
+
+  return {
+    version: 2,
+    limitsConfigured,
+    limits,
+    goal,
+    entries,
+    ...(legacyLimits ? { legacyLimits } : {}),
+  };
 }
 
 let state = clone(defaults);
@@ -65,6 +113,9 @@ let blurTimer;
 let leftPage = false;
 let errorPrefill;
 let decodeToken = 0;
+let activityMonth = monthKey(new Date());
+let logCategoryTouched = false;
+let detailsCategoryTouched = false;
 
 let cameraStream;
 let cameraFrame;
@@ -106,10 +157,15 @@ function loadPending() {
     const item = parsed?.purchase;
     const valid = item && typeof item === 'object' && !item.sample &&
       typeof item.id === 'string' && typeof item.merchant === 'string' &&
-      Number.isInteger(item.amount) && item.amount > 0 && categories.includes(item.category);
+      Number.isInteger(item.amount) && item.amount > 0;
     if (!valid) {
       clearStoredPending();
       return null;
+    }
+    if (!categories.includes(item.category)) {
+      const original = item.category;
+      item.category = legacyCategoryMap[original] ?? 'Other';
+      if (typeof original === 'string' && original) item.legacyCategory = original;
     }
     return parsed;
   } catch {
@@ -126,21 +182,49 @@ function list(id, items) {
   }));
 }
 
+function categoryLabel(entry) {
+  return entry.legacyCategory ? `${entry.category} (was ${entry.legacyCategory})` : entry.category;
+}
+
+function activityTag(entry) {
+  if (entry.kind === 'skipped') return { text: 'Skipped · kept', className: 'tag-skipped' };
+  if (entry.method === 'cash') return { text: 'Cash · logged', className: 'tag-cash' };
+  if (entry.method === 'already-paid') return { text: 'Already paid · logged', className: 'tag-already' };
+  if (entry.confirmed === 'user-confirmed') return { text: 'Paid · user-confirmed', className: 'tag-paid' };
+  return { text: 'Paid', className: 'tag-paid' };
+}
+
 function renderActivity(active) {
-  const entries = active.entries.slice(0, 6);
+  const currentMonth = monthKey(new Date());
+  const months = new Set([currentMonth]);
+  for (const entry of active.entries) months.add(monthKey(new Date(entry.time)));
+  const monthList = [...months].sort().reverse();
+  if (!monthList.includes(activityMonth)) activityMonth = currentMonth;
+
+  const select = get('activity-month');
+  select.replaceChildren(...monthList.map(month => {
+    const option = document.createElement('option');
+    option.value = month;
+    option.textContent = month === currentMonth ? `${monthLabel(month)} (this month)` : monthLabel(month);
+    return option;
+  }));
+  select.value = activityMonth;
+
+  const entries = active.entries
+    .filter(entry => monthKey(new Date(entry.time)) === activityMonth)
+    .slice()
+    .sort((a, b) => b.time - a.time);
+
   get('activity').replaceChildren(...entries.map(entry => {
     const item = document.createElement('li');
     item.className = 'activity-item';
 
     const top = document.createElement('div');
     top.className = 'activity-top';
+    const tagInfo = activityTag(entry);
     const tag = document.createElement('span');
-    tag.className = `tag ${entry.kind === 'paid' ? 'tag-paid' : 'tag-skipped'}`;
-    if (entry.kind === 'paid') {
-      tag.textContent = entry.confirmed === 'user-confirmed' ? 'Paid · user-confirmed' : 'Paid';
-    } else {
-      tag.textContent = 'Skipped · kept';
-    }
+    tag.className = `tag ${tagInfo.className}`;
+    tag.textContent = tagInfo.text;
     const amount = document.createElement('strong');
     amount.textContent = money(entry.amount);
     top.append(tag, amount);
@@ -150,21 +234,118 @@ function renderActivity(active) {
     const when = new Date(entry.time);
     const dateText = Number.isNaN(when.getTime())
       ? ''
-      : when.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
-    detail.textContent = `${entry.merchant} · ${entry.category}${dateText ? ` · ${dateText}` : ''}`;
+      : when.toLocaleDateString('en-IN', {
+        day: 'numeric',
+        month: 'short',
+        ...(when.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }),
+      });
+    detail.textContent = `${entry.merchant} · ${categoryLabel(entry)}${dateText ? ` · ${dateText}` : ''}`;
 
     item.append(top, detail);
     return item;
   }));
-  get('empty').hidden = active.entries.length > 0;
+
+  const empty = get('empty');
+  if (entries.length > 0) {
+    empty.hidden = true;
+  } else {
+    empty.hidden = false;
+    empty.textContent = active.entries.length === 0
+      ? 'Confirmed spends and skipped purchases will appear here.'
+      : `No entries for ${monthLabel(activityMonth)}.`;
+  }
+}
+
+function renderBudget(active) {
+  const now = new Date();
+  const configured = active.limitsConfigured === true;
+  const totals = householdTotals(active, now);
+
+  get('budget-title').textContent = sampleState ? 'Sample monthly budget' : 'Monthly budget';
+  get('budget-month').textContent = monthLabel(now);
+  get('budget-subtitle').textContent = configured
+    ? 'Resets on the 1st of each month.'
+    : 'Set monthly limits to apply the new household budget.';
+  get('household-limit').textContent = configured ? money(totals.limit) : 'Not set';
+  get('household-spent').textContent = money(totals.spent);
+  get('household-remaining').textContent = configured ? balanceLabel(totals.remaining) : 'Set limits';
+  get('household-remaining').classList.toggle('over-budget', configured && totals.remaining < 0);
+
+  const progress = get('household-progress');
+  progress.hidden = !configured;
+  if (configured) {
+    progress.max = Math.max(1, totals.limit);
+    progress.value = Math.min(totals.spent, totals.limit);
+    progress.classList.toggle('over-budget', totals.remaining < 0);
+    const remainingText = totals.remaining < 0 ? `${money(-totals.remaining)} over` : `${money(totals.remaining)} remaining`;
+    progress.setAttribute('aria-valuetext', `${money(totals.spent)} spent of ${money(totals.limit)}, ${remainingText}`);
+  }
+
+  get('balances').replaceChildren(...categories.map(category => {
+    const limit = active.limits?.[category];
+    const spent = spentInMonth(active, category, now);
+    const left = configured && Number.isInteger(limit) ? limit - spent : null;
+
+    const item = document.createElement('li');
+    item.className = 'budget-row';
+
+    const top = document.createElement('div');
+    top.className = 'budget-row-top';
+    const name = document.createElement('strong');
+    name.textContent = category;
+    const leftEl = document.createElement('span');
+    leftEl.className = 'budget-left';
+    if (configured && left !== null) {
+      leftEl.textContent = balanceLabel(left);
+      leftEl.classList.toggle('over-budget', left < 0);
+    } else {
+      leftEl.textContent = 'Set limit';
+    }
+    top.append(name, leftEl);
+
+    const meta = document.createElement('div');
+    meta.className = 'budget-row-meta';
+    const spentEl = document.createElement('span');
+    spentEl.textContent = configured && Number.isInteger(limit)
+      ? `${money(spent)} spent of ${money(limit)}`
+      : `${money(spent)} spent · no limit set`;
+    const percentEl = document.createElement('span');
+    if (configured && Number.isInteger(limit)) {
+      percentEl.textContent = limit > 0 ? `${Math.round((spent / limit) * 100)}%` : (spent > 0 ? 'Over' : '0%');
+    }
+    meta.append(spentEl, percentEl);
+    item.append(top, meta);
+
+    if (configured && Number.isInteger(limit)) {
+      const bar = document.createElement('progress');
+      bar.max = Math.max(1, limit);
+      bar.value = Math.min(spent, limit);
+      bar.className = left < 0 ? 'over-budget' : '';
+      bar.setAttribute('aria-label', `${category} monthly budget used`);
+      bar.setAttribute('aria-valuetext', `${money(spent)} spent of ${money(limit)}`);
+      item.append(bar);
+    }
+    return item;
+  }));
+
+  const settings = get('budget-settings');
+  get('budget-settings-summary').textContent = configured ? 'Edit monthly limits and goal' : 'Set monthly limits';
+  const note = get('budget-setup-note');
+  if (!configured) {
+    note.hidden = false;
+    note.textContent = active.legacyLimits
+      ? 'Your old weekly limits were retired. Set monthly limits to apply the new household budget. Your expense history is preserved.'
+      : 'Set a monthly limit for every category, then save to apply the new household budget. Your expense history is preserved.';
+  } else {
+    note.hidden = true;
+    note.textContent = '';
+  }
+  if (!configured && !settings.open) settings.open = true;
 }
 
 function render() {
   const active = sampleState ?? state;
-  list('balances', categories.map(category => {
-    const balance = balanceLabel(remaining(active, category));
-    return `${category} · ${balance} of ${money(active.limits[category])}`;
-  }));
+  renderBudget(active);
 
   const saved = savedTotal(active);
   const percent = goalPercent(active);
@@ -176,7 +357,6 @@ function render() {
   get('goal-kept').textContent = saved > 0 ? `${money(saved)} kept by skipping` : 'Nothing kept yet';
 
   renderActivity(active);
-  get('budget-title').textContent = sampleState ? 'Sample weekly budget' : 'Weekly budget';
   get('goal-title').textContent = sampleState ? 'Sample savings goal' : 'Savings goal';
   get('activity-title').textContent = sampleState ? 'Sample activity' : 'Recent activity';
 }
@@ -218,6 +398,49 @@ function hideManualError() {
   get('manual-error').textContent = '';
 }
 
+function showLogError(message) {
+  get('log-error').textContent = message;
+  get('log-error').hidden = false;
+}
+
+function hideLogError() {
+  get('log-error').hidden = true;
+  get('log-error').textContent = '';
+}
+
+function applyCategorySuggestion(select, hint, texts, sourceLabel = 'payee name') {
+  const suggestion = suggestCategory(...texts);
+  if (suggestion) {
+    select.value = suggestion.category;
+    hint.textContent = `Suggested from the ${sourceLabel}: ${suggestion.category}. You can change it.`;
+  } else {
+    select.value = 'Other';
+    hint.textContent = 'Choose the category that fits this purchase.';
+  }
+  hint.hidden = false;
+}
+
+function dateInputValue(date = new Date()) {
+  const value = new Date(date);
+  return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
+}
+
+function parseLogDate(value) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const [year, month, day] = value.split('-').map(Number);
+  const date = new Date(year, month - 1, day, 12, 0, 0, 0);
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) return null;
+  return date;
+}
+
+function openBudgetSetup() {
+  const settings = get('budget-settings');
+  settings.open = true;
+  get('budget-section').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const first = get('limits').querySelector('input');
+  if (first) first.focus({ preventScroll: true });
+}
+
 function leaveSample() {
   if (!sampleState) return;
   sampleState = undefined;
@@ -225,6 +448,19 @@ function leaveSample() {
     handoff = null;
     clearHandoffTimer();
     hideHandoffPanel();
+  }
+  if (scanned?.source === 'sample') {
+    scanned = undefined;
+    purchase = undefined;
+    get('result').hidden = true;
+    get('details-form').reset();
+    get('amount').value = '';
+    get('details-payee-input').value = '';
+    hideDetailsError();
+    showScanStart();
+  } else if (purchase?.sample) {
+    purchase = undefined;
+    get('result').hidden = true;
   }
   render();
 }
@@ -381,8 +617,8 @@ function showDetails(payment, source, label) {
       : 'Not in the QR. Enter the amount you’re about to pay.';
   }
 
-  if (isSample) get('category').value = 'Food';
-  else if (!categories.includes(get('category').value)) get('category').value = 'Food';
+  detailsCategoryTouched = false;
+  applyCategorySuggestion(get('category'), get('category-hint'), [payment.pn, payment.note], 'payee name');
 
   get('status').textContent = isSample
     ? ''
@@ -656,6 +892,11 @@ function showDecision(next) {
   purchase = next;
   const active = sampleState ?? state;
   const before = remaining(active, next.category);
+  if (before === null) {
+    get('status').textContent = 'Set your monthly limits first.';
+    openBudgetSetup();
+    return;
+  }
   const after = before - next.amount;
 
   get('decision').textContent = after < 0
@@ -678,7 +919,7 @@ function showDecision(next) {
   get('skip').textContent = 'Skip';
   get('result').hidden = false;
   get('handoff').hidden = true;
-  get('scan-area').hidden = next.source === 'quick';
+  get('scan-area').hidden = false;
   get('status').textContent = '';
   get('decision').focus();
 }
@@ -718,7 +959,10 @@ function record(kind, sourcePurchase = purchase) {
       raw: sourcePurchase.upi.raw,
     } : null,
   };
-  if (kind === 'paid') entry.confirmed = 'user-confirmed';
+  if (kind === 'paid') {
+    entry.confirmed = 'user-confirmed';
+    entry.method = sourcePurchase.method ?? 'upi';
+  }
 
   const next = { ...active, entries: [entry, ...active.entries] };
   if (isSample) {
@@ -741,16 +985,68 @@ function record(kind, sourcePurchase = purchase) {
   clearHandoffTimer();
   clearStoredPending();
   clearCheckoutUI();
+  activityMonth = monthKey(new Date(entry.time));
   render();
 
   let message;
   if (kind === 'skipped') {
     message = `Kept ${money(sourcePurchase.amount)} toward ${goal.name}. Goal: ${money(savedAfter)} of ${money(goal.target)} (${percentAfter}%). No spend recorded.`;
   } else {
-    message = `Spend recorded as user-confirmed. ${sourcePurchase.category} balance is now ${balanceLabel(balanceAfter)}.`;
+    message = `Spend recorded as user-confirmed. ${sourcePurchase.category} balance is now ${balanceAfter === null ? 'set' : balanceLabel(balanceAfter)}.`;
   }
   get('status').textContent = isSample ? `Sample · ${message}` : message;
   get('status').focus();
+  return true;
+}
+
+function recordManualExpense({ merchant, amount, category, method, time }) {
+  if (recording) return false;
+  if (handoff) {
+    get('status').textContent = 'Finish the pending UPI payment first: mark it as paid or cancel.';
+    return false;
+  }
+  leaveSample();
+  const active = state;
+  recording = true;
+  const entry = {
+    id: newId(),
+    merchant,
+    amount,
+    category,
+    kind: 'paid',
+    time,
+    source: 'manual-log',
+    method,
+    confirmed: 'user-confirmed',
+    upi: null,
+  };
+  const next = { ...active, entries: [entry, ...active.entries] };
+  if (!save(next)) {
+    recording = false;
+    showLogError('Could not save this expense on this device. Try again.');
+    return false;
+  }
+  recording = false;
+
+  purchase = undefined;
+  get('result').hidden = true;
+  activityMonth = monthKey(new Date(time));
+  render();
+
+  const methodLabel = method === 'cash' ? 'Cash' : 'Already paid';
+  const entryMonth = monthKey(new Date(time));
+  const currentMonth = monthKey(new Date());
+  let message = `${methodLabel} expense logged: ${money(amount)} at ${merchant}.`;
+  if (entryMonth !== currentMonth) {
+    message += ` Logged in ${monthLabel(entryMonth)}; ${monthLabel(currentMonth)} totals are unchanged.`;
+  } else if (state.limitsConfigured) {
+    const spent = spentInMonth(state, category, new Date(time));
+    const left = remaining(state, category, new Date(time));
+    message += ` ${category}: ${money(spent)} spent, ${left === null ? 'set limit' : balanceLabel(left)}.`;
+  } else {
+    message += ' Set your monthly limits to see what remains.';
+  }
+  get('status').textContent = message;
   return true;
 }
 
@@ -878,7 +1174,7 @@ function showReturned() {
   const restored = handoff.restored ? 'Your pending check was restored after reload. ' : '';
   get('handoff-copy').textContent = `${restored}Opening a UPI app or returning to FamTally doesn’t confirm payment. If your UPI app shows the payment succeeded, mark it as paid. Otherwise cancel — nothing is recorded until you choose.`;
   renderSummary(get('handoff-summary'), handoff.purchase);
-  get('handoff-fine').textContent = 'Marking as paid records a spend labeled “user-confirmed” in this week’s budget. FamTally never asks for your UPI PIN.';
+  get('handoff-fine').textContent = 'Marking as paid records a spend labeled “user-confirmed” in this month’s budget. FamTally never asks for your UPI PIN.';
 
   const actions = [
     actionButton('Mark as paid', '', markPaid),
@@ -1043,27 +1339,23 @@ function runSample() {
   if (handoff) return;
   stopCamera();
   sampleState = {
-    ...clone(defaults),
-    entries: [{
-      id: 'sample-opening',
-      merchant: 'Campus Canteen',
-      amount: 41000,
-      category: 'Food',
-      kind: 'paid',
-      confirmed: 'user-confirmed',
-      time: Date.now(),
-    }],
+    version: 2,
+    limitsConfigured: true,
+    limits: clone(suggestedLimits),
+    goal: clone(defaults.goal),
+    entries: [],
   };
   const parsed = parseUpiUri(SAMPLE_URI);
   const payment = { ...parsed.payment, source: 'sample' };
   scanned = { payment, source: 'sample', label: 'Sample' };
+  activityMonth = monthKey(new Date());
   render();
   showDetails(payment, 'sample', 'Sample');
   showDecision({
     id: newId(),
-    merchant: 'Campus Café',
+    merchant: 'Sunrise Bakery',
     amount: 14000,
-    category: 'Food',
+    category: SAMPLE_CATEGORY,
     source: 'sample',
     upi: payment,
     sample: true,
@@ -1074,18 +1366,21 @@ function runSample() {
 
 for (const category of categories) {
   get('category').add(new Option(category, category));
-  get('quick-category').add(new Option(category, category));
+  get('log-category').add(new Option(category, category));
   const label = document.createElement('label');
   const input = document.createElement('input');
-  label.htmlFor = input.id = `limit-${category}`;
-  label.textContent = `${category} weekly limit (₹)`;
+  label.htmlFor = input.id = `limit-${slug(category)}`;
+  label.textContent = `${category} monthly limit (₹)`;
   input.inputMode = 'decimal';
   input.required = true;
+  input.dataset.category = category;
   input.value = state.limits[category] / 100;
   get('limits').append(label, input);
 }
-get('category').value = 'Food';
-get('quick-category').value = 'Food';
+get('category').value = 'Other';
+get('log-category').value = 'Other';
+get('log-category-hint').textContent = 'Choose the category that fits this expense.';
+get('log-date').value = dateInputValue();
 get('goal-name').value = state.goal.name;
 get('goal-target').value = state.goal.target / 100;
 
@@ -1181,6 +1476,14 @@ function onDetailsEdited() {
 }
 get('details-form').addEventListener('input', onDetailsEdited);
 get('details-form').addEventListener('change', onDetailsEdited);
+get('category').addEventListener('change', () => {
+  detailsCategoryTouched = true;
+  get('category-hint').textContent = 'Using your chosen category.';
+});
+get('details-payee-input').addEventListener('input', () => {
+  if (!scanned || detailsCategoryTouched) return;
+  applyCategorySuggestion(get('category'), get('category-hint'), [get('details-payee-input').value, scanned.payment.note], 'payee name');
+});
 
 get('details-form').addEventListener('submit', event => {
   event.preventDefault();
@@ -1212,9 +1515,14 @@ get('details-form').addEventListener('submit', event => {
     get('category').focus();
     return;
   }
-  hideDetailsError();
 
   const isSample = scanned.source === 'sample';
+  if (!isSample && !state.limitsConfigured) {
+    showDetailsError('Set your monthly limits first, then check this purchase against your monthly budget.');
+    openBudgetSetup();
+    return;
+  }
+  hideDetailsError();
   if (!isSample && sampleState) {
     sampleState = undefined;
     render();
@@ -1245,57 +1553,106 @@ get('reset').addEventListener('click', () => {
 });
 get('sample').addEventListener('click', runSample);
 
-get('purchase').addEventListener('input', () => {
-  if (handoff) return;
-  if (sampleState) {
-    sampleState = undefined;
-    render();
-  }
-  clearDecision();
-  get('status').textContent = '';
+get('log-merchant').addEventListener('input', () => {
+  if (logCategoryTouched) return;
+  applyCategorySuggestion(get('log-category'), get('log-category-hint'), [get('log-merchant').value], 'description');
 });
-
-get('purchase').addEventListener('submit', event => {
+get('log-category').addEventListener('change', () => {
+  logCategoryTouched = true;
+  get('log-category-hint').textContent = 'Using your chosen category.';
+});
+get('log-form').addEventListener('input', () => {
+  hideLogError();
+  if (handoff) return;
+  if (sampleState) leaveSample();
+});
+get('log-form').addEventListener('submit', event => {
   event.preventDefault();
+  hideLogError();
   if (handoff) {
     get('status').textContent = 'Finish the pending UPI payment first: mark it as paid or cancel.';
     return;
   }
-  const amount = parseAmount(get('quick-amount').value);
-  const merchant = get('merchant').value.trim();
-  const category = get('quick-category').value;
-  if (!amount || !merchant) {
-    get('status').textContent = 'Enter a shop and an amount above ₹0 with up to two decimals.';
+  const merchant = get('log-merchant').value.trim().slice(0, 100);
+  const amount = parseAmount(get('log-amount').value);
+  const category = get('log-category').value;
+  const method = get('log-method').value;
+  const date = parseLogDate(get('log-date').value);
+  if (!merchant) {
+    showLogError('Add a shop or description.');
+    get('log-merchant').focus();
     return;
   }
-  if (sampleState) {
-    sampleState = undefined;
-    render();
+  if (amount === null || amount <= 0) {
+    showLogError('Enter an amount above ₹0 with up to two decimals.');
+    get('log-amount').focus();
+    return;
   }
-  scanned = undefined;
-  showDecision({
-    id: newId(),
-    merchant,
-    amount,
-    category,
-    source: 'quick',
-    upi: null,
-    sample: false,
-  });
+  if (!categories.includes(category)) {
+    showLogError('Choose a category.');
+    get('log-category').focus();
+    return;
+  }
+  if (method !== 'cash' && method !== 'already-paid') {
+    showLogError('Choose a payment method.');
+    get('log-method').focus();
+    return;
+  }
+  if (!date) {
+    showLogError('Choose a valid date.');
+    get('log-date').focus();
+    return;
+  }
+  const today = new Date();
+  const todayStart = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
+  const chosenStart = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  if (chosenStart > todayStart) {
+    showLogError('Date can’t be in the future.');
+    get('log-date').focus();
+    return;
+  }
+  const time = chosenStart === todayStart ? Date.now() : date.getTime();
+  if (recordManualExpense({ merchant, amount, category, method, time })) {
+    get('log-merchant').value = '';
+    get('log-amount').value = '';
+    get('log-date').value = dateInputValue();
+    get('log-category').value = 'Other';
+    get('log-category-hint').textContent = 'Choose the category that fits this expense.';
+    logCategoryTouched = false;
+    get('log-merchant').focus();
+  }
+});
+
+get('activity-month').addEventListener('change', event => {
+  activityMonth = event.target.value;
+  renderActivity(sampleState ?? state);
 });
 
 get('settings').addEventListener('submit', event => {
   event.preventDefault();
-  const limits = Object.fromEntries(categories.map(category =>
-    [category, parseAmount(get(`limit-${category}`).value)]));
+  const inputs = [...get('limits').querySelectorAll('input[data-category]')];
+  const limits = {};
+  let firstInvalid = null;
+  for (const input of inputs) {
+    const value = parseAmount(input.value);
+    if (value === null) {
+      if (!firstInvalid) firstInvalid = input;
+    } else {
+      limits[input.dataset.category] = value;
+    }
+  }
   const name = get('goal-name').value.trim();
   const target = parseAmount(get('goal-target').value);
-  if (Object.values(limits).includes(null) || !name || !target) {
-    get('settings-status').textContent = 'Enter valid limits, a goal name, and a target above ₹0.';
+  const hasPositiveLimit = Object.values(limits).some(value => value > 0);
+  if (firstInvalid || Object.keys(limits).length !== categories.length || !name || !target || !hasPositiveLimit) {
+    get('settings-status').textContent = firstInvalid
+      ? 'Enter a monthly limit for every category (0 is allowed).'
+      : 'Enter a goal name, a target above ₹0, and at least one monthly limit above ₹0.';
+    if (firstInvalid) firstInvalid.focus();
     return;
   }
-  if (!save({ ...state, limits, goal: { name, target } })) {
-    get('settings-status').textContent = 'Could not save your settings on this device.';
+  if (!save({ ...state, version: 2, limitsConfigured: true, limits, goal: { name, target } })) {
+    get('settings-status').textContent = 'Could not save your monthly budget on this device.';
     return;
   }
   if (handoff?.sample) {
@@ -1310,8 +1667,11 @@ get('settings').addEventListener('submit', event => {
     get('result').hidden = true;
     showScanStart();
   }
+  get('budget-settings').open = false;
+  hideDetailsError();
   render();
-  get('settings-status').textContent = 'Settings saved.';
+  get('settings-status').textContent = `Monthly budget saved for ${monthLabel(new Date())}.`;
+  get('settings-status').focus();
 });
 
 /* ---------- Return-to-app detection ---------- */

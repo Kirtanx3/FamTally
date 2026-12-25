@@ -9,6 +9,7 @@ for Python. Start the local server first, then run:
 This exercises the real getUserMedia + canvas + jsQR camera loop with a
 synthetic QR video. It is not a physical-camera test.
 """
+import os
 import subprocess
 import tempfile
 from pathlib import Path
@@ -16,7 +17,7 @@ from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent.parent
-BASE = "http://127.0.0.1:8000/"
+BASE = os.environ.get("FAMTALLY_BASE", "http://127.0.0.1:8000/")
 QR = ROOT / "demo-qr" / "fixed-140.png"
 
 
@@ -51,6 +52,7 @@ def main() -> None:
             assert page.locator("#details-payee").inner_text() == "Campus Café"
             assert page.locator("#details-vpa").inner_text() == "campus.cafe@okaxis"
             assert page.input_value("#amount") == "140.00"
+            assert page.input_value("#category") == "Eating Out"
             assert "Scanned with camera" in page.locator("#details-source").inner_text()
             assert not errors, errors
             print("camera fake-device check passed: Campus Café / campus.cafe@okaxis / ₹140.00")
