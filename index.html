@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#f2f5ef">
+  <title>Ruk Ja — Check before you pay</title>
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./app.mjs"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <span class="brand">Ruk Ja<span>.</span></span>
+      <span class="privacy">Stored on this device · No PIN, ever</span>
+    </header>
+    <h1>Check before you pay.</h1>
+    <p class="intro">Scan the shop’s UPI QR, see what it leaves in your weekly budget, and decide while you still can.</p>
+    <div class="layout">
+      <section aria-labelledby="checkout-title" id="checkout-section">
+        <h2 id="checkout-title" tabindex="-1">Check a UPI payment</h2>
+
+        <div id="handoff" class="handoff" role="region" aria-labelledby="handoff-title" hidden>
+          <p class="eyebrow" id="handoff-eyebrow"></p>
+          <h3 id="handoff-title" tabindex="-1"></h3>
+          <p id="handoff-copy"></p>
+          <dl class="payee-summary" id="handoff-summary"></dl>
+          <p class="fine" id="handoff-fine"></p>
+          <div class="actions" id="handoff-actions"></div>
+          <p id="handoff-status" role="status"></p>
+        </div>
+
+        <div id="scan-area">
+          <div id="scan-start">
+            <p class="muted">Point at the merchant QR, upload a screenshot, or type the UPI details.</p>
+            <div class="actions">
+              <button type="button" id="scan-camera">Scan QR with camera</button>
+              <input id="qr-file" class="visually-hidden" type="file" accept="image/*">
+              <label class="button secondary file-button" for="qr-file">Upload QR image</label>
+              <button type="button" id="manual-toggle" class="secondary" aria-expanded="false" aria-controls="manual-form">Enter UPI details manually</button>
+              <button type="button" id="sample" class="secondary">Try the sample (₹140 food)</button>
+            </div>
+            <p class="fine">Camera scanning needs permission and works on HTTPS or localhost. No camera? Upload an image or enter details manually. The sample is a demo and never touches your real budget.</p>
+
+            <div id="camera-panel" class="camera" hidden>
+              <video id="camera-video" playsinline muted aria-label="Camera preview for scanning a UPI QR"></video>
+              <div class="actions"><button type="button" id="camera-stop" class="secondary">Stop camera</button></div>
+              <p class="fine">Hold the QR inside the frame. Nothing is uploaded; decoding happens on this device.</p>
+            </div>
+
+            <div id="scan-error" class="error" role="alert" hidden>
+              <strong id="scan-error-title" tabindex="-1"></strong>
+              <p id="scan-error-message"></p>
+              <div class="actions">
+                <button type="button" id="scan-error-manual" class="secondary">Enter details manually</button>
+                <button type="button" id="scan-error-use-vpa" class="secondary" hidden>Use this UPI ID</button>
+              </div>
+            </div>
+
+            <details id="demo-qrs">
+              <summary>Try synthetic demo QR codes</summary>
+              <p class="fine">These test images run through the same decoder as an uploaded QR. They are not real merchants.</p>
+              <div class="actions">
+                <button type="button" class="secondary demo-qr" data-demo="fixed-140">Fixed ₹140 · Campus Café</button>
+                <button type="button" class="secondary demo-qr" data-demo="no-amount">No amount · Chai Point</button>
+                <button type="button" class="secondary demo-qr" data-demo="signed-fixed">Signed fixed ₹99</button>
+                <button type="button" class="secondary demo-qr" data-demo="invalid-link">Invalid · website link</button>
+                <button type="button" class="secondary demo-qr" data-demo="unsupported">Unsupported · bitcoin</button>
+                <button type="button" class="secondary demo-qr" data-demo="not-a-qr">Image with no QR</button>
+              </div>
+            </details>
+          </div>
+
+          <form id="manual-form" hidden novalidate>
+            <h3>Enter UPI details manually</h3>
+            <label for="manual-vpa">UPI ID (payee address)</label>
+            <input id="manual-vpa" inputmode="email" autocomplete="off" placeholder="e.g. campus.cafe@okaxis" maxlength="120">
+            <label for="manual-name">Payee name</label>
+            <input id="manual-name" autocomplete="off" placeholder="e.g. Campus Café" maxlength="80">
+            <label for="manual-amount">Amount (₹) <span class="optional">optional</span></label>
+            <input id="manual-amount" inputmode="decimal" autocomplete="off" placeholder="Leave blank if unknown" maxlength="12">
+            <div class="actions">
+              <button type="submit">Use these details</button>
+              <button type="button" id="manual-cancel" class="secondary">Cancel</button>
+            </div>
+            <p id="manual-error" class="error" role="alert" hidden></p>
+            <details>
+              <summary>Paste a UPI link instead</summary>
+              <label for="manual-link">UPI payment link</label>
+              <input id="manual-link" autocomplete="off" placeholder="upi://pay?pa=...">
+              <button type="button" id="manual-link-use" class="secondary">Use this link</button>
+            </details>
+          </form>
+
+          <form id="details-form" hidden novalidate>
+            <div class="scanned-head">
+              <h3 id="details-title" tabindex="-1">Scanned details</h3>
+              <span class="badge" id="details-source"></span>
+            </div>
+            <dl class="scanned-details">
+              <div><dt>Payee name</dt><dd id="details-payee"></dd></div>
+              <div><dt>UPI address</dt><dd id="details-vpa"></dd></div>
+              <div><dt id="details-amount-label">Amount in QR</dt><dd id="details-qr-amount"></dd></div>
+            </dl>
+            <p class="fine" id="details-note" hidden></p>
+            <label for="details-payee-input" id="details-payee-label" hidden>Payee name (not in QR)</label>
+            <input id="details-payee-input" hidden maxlength="80" autocomplete="off" placeholder="e.g. Campus Café">
+            <div class="row">
+              <div>
+                <label for="amount">Amount (₹)</label>
+                <input id="amount" inputmode="decimal" placeholder="0.00" maxlength="12" autocomplete="off">
+                <p class="fine" id="amount-hint"></p>
+              </div>
+              <div>
+                <label for="category">Category</label>
+                <select id="category"></select>
+              </div>
+            </div>
+            <div class="actions">
+              <button type="submit">Check budget</button>
+              <button type="button" id="details-clear" class="secondary">Scan another</button>
+            </div>
+            <p id="details-error" class="error" role="alert" hidden></p>
+          </form>
+        </div>
+
+        <div id="result" role="region" aria-labelledby="decision" hidden>
+          <h3 id="decision" tabindex="-1"></h3>
+          <p id="breakdown"></p>
+          <dl class="budget-impact">
+            <div><dt>Before purchase</dt><dd id="balance-before"></dd></div>
+            <div><dt>After purchase</dt><dd id="balance-after"></dd></div>
+          </dl>
+          <p id="skip-impact" class="skip-impact"></p>
+          <p id="sample-note" class="sample-note" hidden>Sample checkout. Activity stays in the demo and never touches your real budget.</p>
+          <div class="actions">
+            <button type="button" id="skip" class="secondary">Skip</button>
+            <button type="button" id="continue">Open UPI app</button>
+            <button type="button" id="reset" class="link-button">Start over</button>
+          </div>
+        </div>
+
+        <p id="status" role="status" tabindex="-1"></p>
+
+        <details id="quick-check">
+          <summary>Quick check without a UPI QR</summary>
+          <form id="purchase">
+            <label for="merchant">Shop</label>
+            <input id="merchant" maxlength="100" placeholder="e.g. Campus Café" required>
+            <div class="row">
+              <div><label for="quick-amount">Amount (₹)</label><input id="quick-amount" inputmode="decimal" placeholder="0.00" required></div>
+              <div><label for="quick-category">Category</label><select id="quick-category"></select></div>
+            </div>
+            <div class="actions"><button type="submit">Check budget</button></div>
+          </form>
+        </details>
+      </section>
+
+      <section aria-labelledby="budget-title">
+        <h2 id="budget-title">Weekly budget</h2>
+        <p class="muted">Resets every Monday.</p>
+        <ul id="balances"></ul>
+        <details><summary>Edit limits and goal</summary>
+          <form id="settings">
+            <div id="limits"></div>
+            <label for="goal-name">Savings goal</label>
+            <input id="goal-name" maxlength="60" required>
+            <label for="goal-target">Goal target (₹)</label>
+            <input id="goal-target" inputmode="decimal" required>
+            <button type="submit">Save settings</button>
+            <p id="settings-status" role="status"></p>
+          </form>
+        </details>
+      </section>
+
+      <section aria-labelledby="goal-title">
+        <h2 id="goal-title">Savings goal</h2>
+        <p id="goal-label"></p>
+        <progress id="goal-progress" aria-label="Savings goal progress"></progress>
+        <p class="goal-meta"><span id="goal-percent"></span><span id="goal-kept"></span></p>
+        <p class="muted">Tracks skipped purchases as money you chose to keep. It never moves money or records a spend.</p>
+      </section>
+
+      <section aria-labelledby="activity-title">
+        <h2 id="activity-title">Recent activity</h2>
+        <ul id="activity" class="activity-list"></ul>
+        <p class="muted" id="empty">Confirmed spends and skipped purchases will appear here.</p>
+      </section>
+    </div>
+  </main>
+  <script src="./vendor/jsQR.js"></script>
+</body>
+</html>

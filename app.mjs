@@ -1,0 +1,1393 @@
+import { categories, parseAmount, remaining, savedTotal, goalPercent } from './budget.mjs';
+import { parseUpiUri, buildHandoff, createManualPayment } from './upi.mjs';
+
+const get = id => document.getElementById(id);
+const key = 'ruk-ja-v1';
+const pendingKey = 'ruk-ja-pending-v1';
+const currency = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' });
+const money = paise => currency.format(paise / 100);
+const balanceLabel = paise => paise < 0 ? `${money(-paise)} over` : `${money(paise)} left`;
+const amountText = paise => (paise / 100).toFixed(2);
+const clone = value => (typeof structuredClone === 'function' ? structuredClone(value) : JSON.parse(JSON.stringify(value)));
+const newId = () => (globalThis.crypto?.randomUUID?.() ?? `p-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+
+const SAMPLE_URI = 'upi://pay?pa=campus.cafe@okaxis&pn=Campus%20Caf%C3%A9&am=140.00&cu=INR&tn=Sample%20filter%20coffee';
+const HANDOFF_FALLBACK_MS = 2500;
+
+const defaults = {
+  limits: { Food: 50000, Travel: 35000, Shopping: 30000, Other: 20000 },
+  goal: { name: 'Weekend trip', target: 200000 },
+  entries: [],
+};
+
+function normalizeState(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const limits = {};
+  for (const category of categories) {
+    const value = raw.limits?.[category];
+    limits[category] = Number.isInteger(value) && value >= 0 ? value : defaults.limits[category];
+  }
+  const goal = {
+    name: typeof raw.goal?.name === 'string' && raw.goal.name.trim() ? raw.goal.name.trim().slice(0, 60) : defaults.goal.name,
+    target: Number.isInteger(raw.goal?.target) && raw.goal.target > 0 ? raw.goal.target : defaults.goal.target,
+  };
+  const entries = Array.isArray(raw.entries) ? raw.entries.filter(entry =>
+    entry && typeof entry === 'object' &&
+    typeof entry.merchant === 'string' &&
+    Number.isInteger(entry.amount) && entry.amount > 0 &&
+    categories.includes(entry.category) &&
+    (entry.kind === 'paid' || entry.kind === 'skipped') &&
+    Number.isFinite(entry.time)
+  ).map(entry => ({ ...entry })) : [];
+  return { limits, goal, entries };
+}
+
+let state = clone(defaults);
+let loadWarning = '';
+try {
+  const stored = localStorage.getItem(key);
+  if (stored) {
+    const parsed = normalizeState(JSON.parse(stored));
+    if (parsed) state = parsed;
+    else loadWarning = 'Saved data could not be read. Using the default budget.';
+  }
+} catch {
+  loadWarning = 'Saved data could not be read. Using the default budget.';
+}
+
+let sampleState;
+let purchase;
+let scanned;
+let handoff;
+let recording = false;
+let handoffTimer;
+let blurTimer;
+let leftPage = false;
+let errorPrefill;
+let decodeToken = 0;
+
+let cameraStream;
+let cameraFrame;
+let cameraDetector;
+let scanSession = 0;
+
+function save(next) {
+  try {
+    localStorage.setItem(key, JSON.stringify(next));
+  } catch {
+    return false;
+  }
+  state = next;
+  return true;
+}
+
+function savePending(next) {
+  try {
+    localStorage.setItem(pendingKey, JSON.stringify(next));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function clearStoredPending() {
+  try {
+    localStorage.removeItem(pendingKey);
+  } catch {
+    // Nothing else to do: the in-memory state is still cleared.
+  }
+}
+
+function loadPending() {
+  try {
+    const raw = localStorage.getItem(pendingKey);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    const item = parsed?.purchase;
+    const valid = item && typeof item === 'object' && !item.sample &&
+      typeof item.id === 'string' && typeof item.merchant === 'string' &&
+      Number.isInteger(item.amount) && item.amount > 0 && categories.includes(item.category);
+    if (!valid) {
+      clearStoredPending();
+      return null;
+    }
+    return parsed;
+  } catch {
+    clearStoredPending();
+    return null;
+  }
+}
+
+function list(id, items) {
+  get(id).replaceChildren(...items.map(text => {
+    const item = document.createElement('li');
+    item.textContent = text;
+    return item;
+  }));
+}
+
+function renderActivity(active) {
+  const entries = active.entries.slice(0, 6);
+  get('activity').replaceChildren(...entries.map(entry => {
+    const item = document.createElement('li');
+    item.className = 'activity-item';
+
+    const top = document.createElement('div');
+    top.className = 'activity-top';
+    const tag = document.createElement('span');
+    tag.className = `tag ${entry.kind === 'paid' ? 'tag-paid' : 'tag-skipped'}`;
+    if (entry.kind === 'paid') {
+      tag.textContent = entry.confirmed === 'user-confirmed' ? 'Paid · user-confirmed' : 'Paid';
+    } else {
+      tag.textContent = 'Skipped · kept';
+    }
+    const amount = document.createElement('strong');
+    amount.textContent = money(entry.amount);
+    top.append(tag, amount);
+
+    const detail = document.createElement('div');
+    detail.className = 'activity-detail';
+    const when = new Date(entry.time);
+    const dateText = Number.isNaN(when.getTime())
+      ? ''
+      : when.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
+    detail.textContent = `${entry.merchant} · ${entry.category}${dateText ? ` · ${dateText}` : ''}`;
+
+    item.append(top, detail);
+    return item;
+  }));
+  get('empty').hidden = active.entries.length > 0;
+}
+
+function render() {
+  const active = sampleState ?? state;
+  list('balances', categories.map(category => {
+    const balance = balanceLabel(remaining(active, category));
+    return `${category} · ${balance} of ${money(active.limits[category])}`;
+  }));
+
+  const saved = savedTotal(active);
+  const percent = goalPercent(active);
+  get('goal-label').textContent = `${active.goal.name} · ${money(saved)} of ${money(active.goal.target)} tracked`;
+  get('goal-progress').max = Math.max(1, active.goal.target);
+  get('goal-progress').value = Math.min(saved, active.goal.target);
+  get('goal-progress').setAttribute('aria-valuetext', `${money(saved)} of ${money(active.goal.target)} tracked, ${percent}%`);
+  get('goal-percent').textContent = `${percent}% of goal`;
+  get('goal-kept').textContent = saved > 0 ? `${money(saved)} kept by skipping` : 'Nothing kept yet';
+
+  renderActivity(active);
+  get('budget-title').textContent = sampleState ? 'Sample weekly budget' : 'Weekly budget';
+  get('goal-title').textContent = sampleState ? 'Sample savings goal' : 'Savings goal';
+  get('activity-title').textContent = sampleState ? 'Sample activity' : 'Recent activity';
+}
+
+/* ---------- Scan / details UI ---------- */
+
+function hideScanError() {
+  get('scan-error').hidden = true;
+  errorPrefill = undefined;
+}
+
+function showScanStart() {
+  get('scan-area').hidden = false;
+  get('scan-start').hidden = false;
+  get('manual-form').hidden = true;
+  get('details-form').hidden = true;
+  get('camera-panel').hidden = true;
+  get('manual-toggle').setAttribute('aria-expanded', 'false');
+  hideScanError();
+}
+
+function hideDetailsError() {
+  get('details-error').hidden = true;
+  get('details-error').textContent = '';
+}
+
+function showDetailsError(message) {
+  get('details-error').textContent = message;
+  get('details-error').hidden = false;
+}
+
+function showManualError(message) {
+  get('manual-error').textContent = message;
+  get('manual-error').hidden = false;
+}
+
+function hideManualError() {
+  get('manual-error').hidden = true;
+  get('manual-error').textContent = '';
+}
+
+function leaveSample() {
+  if (!sampleState) return;
+  sampleState = undefined;
+  if (handoff?.sample) {
+    handoff = null;
+    clearHandoffTimer();
+    hideHandoffPanel();
+  }
+  render();
+}
+
+function clearCheckoutUI() {
+  stopCamera();
+  decodeToken++;
+  scanned = undefined;
+  purchase = undefined;
+  get('result').hidden = true;
+  hideHandoffPanel();
+  get('details-form').reset();
+  get('amount').value = '';
+  get('details-payee-input').value = '';
+  hideDetailsError();
+  showScanStart();
+}
+
+function resetToScan({ clearSample = true } = {}) {
+  if (clearSample) leaveSample();
+  clearCheckoutUI();
+}
+
+function showScanError(error) {
+  leaveSample();
+  stopCamera();
+  decodeToken++;
+  purchase = undefined;
+  get('result').hidden = true;
+  hideHandoffPanel();
+  showScanStart();
+  errorPrefill = error.prefill;
+  get('scan-error-title').textContent = error.title || 'Couldn’t use that QR';
+  get('scan-error-message').textContent = error.message || 'Try another QR, upload an image, or enter the UPI details manually.';
+  get('scan-error-use-vpa').hidden = !error.prefill?.vpa;
+  get('scan-error').hidden = false;
+  get('scan-error-title').focus();
+}
+
+function showManualForm(prefill = {}) {
+  leaveSample();
+  stopCamera();
+  decodeToken++;
+  purchase = undefined;
+  get('result').hidden = true;
+  hideHandoffPanel();
+  get('scan-area').hidden = false;
+  get('scan-start').hidden = true;
+  get('details-form').hidden = true;
+  get('manual-form').hidden = false;
+  get('manual-toggle').setAttribute('aria-expanded', 'true');
+  get('manual-vpa').value = prefill.vpa ?? '';
+  get('manual-name').value = prefill.name ?? '';
+  get('manual-amount').value = prefill.amount ?? '';
+  get('manual-link').value = '';
+  hideManualError();
+  get('status').textContent = '';
+  if (prefill.vpa) get('manual-name').focus();
+  else get('manual-vpa').focus();
+}
+
+function showDetails(payment, source, label) {
+  if (source !== 'sample') leaveSample();
+  stopCamera();
+  decodeToken++;
+  scanned = { payment, source, label };
+  purchase = undefined;
+  hideScanError();
+  hideDetailsError();
+  get('scan-area').hidden = false;
+  get('scan-start').hidden = true;
+  get('manual-form').hidden = true;
+  get('details-form').hidden = false;
+  get('result').hidden = true;
+  hideHandoffPanel();
+
+  const isManual = source === 'manual';
+  const isSample = source === 'sample';
+  get('details-title').textContent = isSample
+    ? 'Sample details'
+    : isManual
+      ? 'Entered details'
+      : label === 'Pasted link'
+        ? 'UPI link details'
+        : 'Scanned details';
+  get('details-source').textContent = isSample
+    ? 'Sample · demo only'
+    : isManual
+      ? 'Entered manually'
+      : label === 'Pasted link'
+        ? 'Pasted UPI link'
+        : label === 'Camera'
+          ? 'Scanned with camera'
+          : 'Scanned from QR image';
+
+  const isPastedLink = label === 'Pasted link';
+  const sourceWord = isPastedLink ? 'link' : 'QR';
+  get('details-payee').textContent = payment.pn || 'Not provided in QR';
+  get('details-vpa').textContent = payment.pa;
+  get('details-amount-label').textContent = isManual ? 'Amount provided' : isPastedLink ? 'Amount in link' : 'Amount in QR';
+  get('details-qr-amount').textContent = payment.fixedAmount
+    ? `${money(payment.amount)} · fixed by ${sourceWord}`
+    : payment.amount
+      ? `${money(payment.amount)} · prefilled, editable`
+      : isManual
+        ? 'Not provided — enter it below'
+        : `Not in ${sourceWord} — enter it below`;
+
+  const notes = [];
+  if (payment.signed) notes.push(`Signed ${sourceWord}: Ruk Ja hands this payment link to your UPI app exactly as scanned.`);
+  if (payment.fixedAmount) notes.push(`The amount is fixed by the ${sourceWord} and can’t be changed here.`);
+  if (payment.note) notes.push(`Note from QR: ${payment.note}`);
+  if (!payment.pn) notes.push('Payee name wasn’t in the QR; the name you enter is only for your budget.');
+  if (isManual) notes.push('No QR scanned. Ruk Ja builds the UPI link from these details.');
+  if (isSample) notes.push('Sample only. Nothing here touches your real budget or opens a real UPI app.');
+  if (source === 'qr' && !payment.fixedAmount && !payment.signed) notes.push(`No amount in this ${sourceWord}. Ruk Ja adds the amount you enter to the original payment link.`);
+  if (source === 'qr' && payment.signed && !payment.fixedAmount) notes.push(`This signed ${sourceWord} has no amount. Ruk Ja can’t add one without breaking the signature, so checkout will be manual.`);
+  get('details-note').textContent = notes.join(' ');
+  get('details-note').hidden = notes.length === 0;
+
+  const payeeInput = get('details-payee-input');
+  const payeeLabel = get('details-payee-label');
+  if (!payment.pn) {
+    payeeLabel.hidden = false;
+    payeeInput.hidden = false;
+    payeeInput.value = '';
+  } else {
+    payeeLabel.hidden = true;
+    payeeInput.hidden = true;
+    payeeInput.value = '';
+  }
+
+  const amountInput = get('amount');
+  const hint = get('amount-hint');
+  if (payment.fixedAmount) {
+    amountInput.value = amountText(payment.amount);
+    amountInput.readOnly = true;
+    amountInput.setAttribute('aria-readonly', 'true');
+    amountInput.classList.add('locked');
+    hint.textContent = 'Fixed by the QR. Can’t be changed.';
+  } else if (payment.amount) {
+    amountInput.value = amountText(payment.amount);
+    amountInput.readOnly = false;
+    amountInput.removeAttribute('aria-readonly');
+    amountInput.classList.remove('locked');
+    hint.textContent = 'Prefilled. You can edit it before checking.';
+  } else {
+    amountInput.value = '';
+    amountInput.readOnly = false;
+    amountInput.removeAttribute('aria-readonly');
+    amountInput.classList.remove('locked');
+    hint.textContent = isManual
+      ? 'Not provided. Enter the amount you’re about to pay.'
+      : 'Not in the QR. Enter the amount you’re about to pay.';
+  }
+
+  if (isSample) get('category').value = 'Food';
+  else if (!categories.includes(get('category').value)) get('category').value = 'Food';
+
+  get('status').textContent = isSample
+    ? ''
+    : isManual
+      ? 'Manual details ready. Choose a category and check the budget.'
+      : isPastedLink
+        ? 'UPI link read. Check the details, choose a category, and check the budget.'
+        : 'QR read. Check the details, choose a category, and check the budget.';
+
+  if (!payment.pn) payeeInput.focus();
+  else if (!payment.fixedAmount && !payment.amount) amountInput.focus();
+  else get('details-title').focus();
+}
+
+function handlePayload(raw, label) {
+  const result = parseUpiUri(raw);
+  if (!result.ok) {
+    showScanError(result);
+    return;
+  }
+  showDetails(result.payment, 'qr', label);
+}
+
+/* ---------- QR image decoding ---------- */
+
+function decodeImageData(imageData) {
+  if (typeof window.jsQR !== 'function') return null;
+  const result = window.jsQR(imageData.data, imageData.width, imageData.height, { inversionAttempts: 'attemptBoth' });
+  return result?.data ?? null;
+}
+
+function loadImageElement(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const image = new Image();
+    image.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(image);
+    };
+    image.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('image'));
+    };
+    image.src = url;
+  });
+}
+
+async function decodeImageFile(file) {
+  if (typeof window.jsQR !== 'function') return { ok: false, reason: 'decoder' };
+  let source;
+  try {
+    source = await createImageBitmap(file);
+  } catch {
+    try {
+      source = await loadImageElement(file);
+    } catch {
+      return { ok: false, reason: 'image' };
+    }
+  }
+  const width0 = source.width || source.naturalWidth;
+  const height0 = source.height || source.naturalHeight;
+  if (!width0 || !height0) {
+    source.close?.();
+    return { ok: false, reason: 'image' };
+  }
+  const longest = Math.max(width0, height0);
+  for (const maxDim of [1600, 800]) {
+    let scale = Math.min(1, maxDim / longest);
+    if (maxDim === 1600 && longest < 400) scale = 2;
+    const width = Math.max(1, Math.round(width0 * scale));
+    const height = Math.max(1, Math.round(height0 * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(source, 0, 0, width, height);
+    const imageData = ctx.getImageData(0, 0, width, height);
+    const text = decodeImageData(imageData);
+    if (text) {
+      source.close?.();
+      return { ok: true, text };
+    }
+  }
+  source.close?.();
+  return { ok: false, reason: 'no-qr' };
+}
+
+async function handleQrFile(file) {
+  leaveSample();
+  stopCamera();
+  const token = ++decodeToken;
+  hideScanError();
+  purchase = undefined;
+  get('result').hidden = true;
+  hideHandoffPanel();
+
+  if (!file) return;
+  const looksLikeImage = (file.type && file.type.startsWith('image/')) || /\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(file.name || '');
+  if (!looksLikeImage) {
+    showScanError({ title: 'That file isn’t an image', message: 'Upload a PNG or JPG screenshot of the shop’s UPI QR, or enter the UPI details manually.' });
+    return;
+  }
+  if (file.size > 10 * 1024 * 1024) {
+    showScanError({ title: 'That image is too large', message: 'The image is over 10 MB. Try a smaller screenshot, or enter the UPI details manually.' });
+    return;
+  }
+
+  get('status').textContent = 'Reading QR image…';
+  const decoded = await decodeImageFile(file);
+  if (token !== decodeToken) return;
+  if (!decoded.ok) {
+    if (decoded.reason === 'decoder') {
+      showScanError({ title: 'QR decoding isn’t available', message: 'The QR decoder didn’t load. Reload the page, or enter the UPI details manually.' });
+    } else if (decoded.reason === 'image') {
+      showScanError({ title: 'That image couldn’t be opened', message: 'Try a different PNG or JPG screenshot, or enter the UPI details manually.' });
+    } else {
+      showScanError({ title: 'No QR code found in that image', message: 'Use a sharper, closer image with the whole QR visible and good contrast, or enter the UPI details manually.' });
+    }
+    return;
+  }
+  handlePayload(decoded.text, 'QR image');
+}
+
+/* ---------- Camera scanning ---------- */
+
+function stopCamera() {
+  scanSession++;
+  if (cameraFrame) cancelAnimationFrame(cameraFrame);
+  cameraFrame = undefined;
+  if (cameraStream) {
+    for (const track of cameraStream.getTracks()) track.stop();
+    cameraStream = undefined;
+  }
+  const video = get('camera-video');
+  if (video) {
+    video.pause?.();
+    video.srcObject = null;
+  }
+  cameraDetector = undefined;
+  get('camera-panel').hidden = true;
+  get('scan-start').classList.remove('scanning');
+  get('status').textContent = '';
+}
+
+async function startCamera() {
+  leaveSample();
+  stopCamera();
+  hideScanError();
+  purchase = undefined;
+  get('result').hidden = true;
+  hideHandoffPanel();
+
+  if (!navigator.mediaDevices?.getUserMedia) {
+    showScanError({ title: 'Camera scanning isn’t available here', message: 'This browser or connection can’t use the camera (it needs HTTPS or localhost). Upload a QR image or enter the UPI details manually.' });
+    return;
+  }
+  if (typeof window.jsQR !== 'function' && !('BarcodeDetector' in window)) {
+    showScanError({ title: 'QR scanning isn’t available', message: 'The QR decoder didn’t load. Reload the page, upload a QR image, or enter the UPI details manually.' });
+    return;
+  }
+
+  const session = ++scanSession;
+  get('status').textContent = 'Waiting for camera permission…';
+  try {
+    cameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+  } catch (error) {
+    const name = error?.name ?? '';
+    let message;
+    if (name === 'NotAllowedError' || name === 'SecurityError') {
+      message = 'Camera permission was blocked. Allow camera access in your browser settings, upload a QR image, or enter the UPI details manually.';
+    } else if (name === 'NotFoundError' || name === 'OverconstrainedError') {
+      message = 'No camera was found on this device. Upload a QR image or enter the UPI details manually.';
+    } else if (name === 'NotReadableError') {
+      message = 'The camera is busy in another app. Close it and try again, upload a QR image, or enter the UPI details manually.';
+    } else {
+      message = 'Couldn’t start the camera. Upload a QR image or enter the UPI details manually.';
+    }
+    showScanError({ title: 'Camera unavailable', message });
+    return;
+  }
+  if (session !== scanSession) {
+    for (const track of cameraStream.getTracks()) track.stop();
+    cameraStream = undefined;
+    return;
+  }
+  get('status').textContent = '';
+
+  const video = get('camera-video');
+  video.srcObject = cameraStream;
+  get('camera-panel').hidden = false;
+  get('scan-start').classList.add('scanning');
+  try {
+    await video.play();
+  } catch {
+    // The stream is still attached; the scan loop waits for frames.
+  }
+
+  let detector = null;
+  if ('BarcodeDetector' in window) {
+    try {
+      const formats = await window.BarcodeDetector.getSupportedFormats();
+      if (formats.includes('qr_code')) detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+    } catch {
+      detector = null;
+    }
+  }
+  cameraDetector = detector;
+
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  let lastScan = 0;
+  let busy = false;
+
+  const tick = async time => {
+    if (session !== scanSession || !cameraStream) return;
+    cameraFrame = requestAnimationFrame(tick);
+    if (busy || time - lastScan < 180) return;
+    busy = true;
+    lastScan = time;
+    try {
+      if (video.readyState < 2 || !video.videoWidth) return;
+
+      const maxDim = 720;
+      const scale = Math.min(1, maxDim / Math.max(video.videoWidth, video.videoHeight));
+      const width = Math.max(1, Math.round(video.videoWidth * scale));
+      const height = Math.max(1, Math.round(video.videoHeight * scale));
+      if (canvas.width !== width) canvas.width = width;
+      if (canvas.height !== height) canvas.height = height;
+      ctx.drawImage(video, 0, 0, width, height);
+
+      let text = null;
+      if (cameraDetector) {
+        try {
+          const codes = await cameraDetector.detect(canvas);
+          text = codes?.[0]?.rawValue ?? null;
+        } catch {
+          text = null;
+        }
+      }
+      if (!text && typeof window.jsQR === 'function') {
+        const imageData = ctx.getImageData(0, 0, width, height);
+        text = decodeImageData(imageData);
+      }
+      if (text && session === scanSession) {
+        stopCamera();
+        handlePayload(text, 'Camera');
+      }
+    } finally {
+      busy = false;
+    }
+  };
+  cameraFrame = requestAnimationFrame(tick);
+}
+
+/* ---------- Decision ---------- */
+
+function clearDecision() {
+  purchase = undefined;
+  get('result').hidden = true;
+  if (!scanned) {
+    get('scan-area').hidden = false;
+    showScanStart();
+  }
+}
+
+function showDecision(next) {
+  stopCamera();
+  hideScanError();
+  purchase = next;
+  const active = sampleState ?? state;
+  const before = remaining(active, next.category);
+  const after = before - next.amount;
+
+  get('decision').textContent = after < 0
+    ? `This puts you ${money(-after)} over budget.`
+    : `You’ll have ${money(after)} left.`;
+  get('breakdown').textContent = `${next.merchant} · ${money(next.amount)} · ${next.category}`;
+  get('balance-before').textContent = balanceLabel(before);
+  get('balance-after').textContent = balanceLabel(after);
+  get('balance-after').classList.toggle('over-budget', after < 0);
+
+  const saved = savedTotal(active);
+  const goal = active.goal;
+  const nextSaved = saved + next.amount;
+  const nextPercent = goal.target > 0 ? Math.min(100, Math.round((nextSaved / goal.target) * 100)) : 0;
+  const reached = nextSaved >= goal.target ? ' Goal reached!' : '';
+  get('skip-impact').textContent = `Skip and keep ${money(next.amount)} toward ${goal.name}: ${money(saved)} → ${money(nextSaved)} of ${money(goal.target)} (${nextPercent}%).${reached} No spend is recorded.`;
+
+  get('sample-note').hidden = !sampleState;
+  get('continue').textContent = sampleState ? 'Simulate UPI app' : 'Open UPI app';
+  get('skip').textContent = 'Skip';
+  get('result').hidden = false;
+  get('handoff').hidden = true;
+  get('scan-area').hidden = next.source === 'quick';
+  get('status').textContent = '';
+  get('decision').focus();
+}
+
+/* ---------- Recording ---------- */
+
+function record(kind, sourcePurchase = purchase) {
+  if (!sourcePurchase || recording) return false;
+  const active = sampleState ?? state;
+  const isSample = Boolean(sampleState);
+
+  if (active.entries.some(entry => entry.id === sourcePurchase.id)) {
+    handoff = null;
+    clearHandoffTimer();
+    clearStoredPending();
+    clearCheckoutUI();
+    render();
+    get('status').textContent = 'Already recorded. Nothing was added twice.';
+    get('status').focus();
+    return false;
+  }
+
+  recording = true;
+  const entry = {
+    id: sourcePurchase.id,
+    merchant: sourcePurchase.merchant,
+    amount: sourcePurchase.amount,
+    category: sourcePurchase.category,
+    kind,
+    time: Date.now(),
+    source: sourcePurchase.source,
+    upi: sourcePurchase.upi ? {
+      pa: sourcePurchase.upi.pa,
+      pn: sourcePurchase.upi.pn,
+      fixedAmount: sourcePurchase.upi.fixedAmount,
+      signed: sourcePurchase.upi.signed,
+      raw: sourcePurchase.upi.raw,
+    } : null,
+  };
+  if (kind === 'paid') entry.confirmed = 'user-confirmed';
+
+  const next = { ...active, entries: [entry, ...active.entries] };
+  if (isSample) {
+    sampleState = next;
+  } else if (!save(next)) {
+    recording = false;
+    const message = 'Could not save this entry on this device. Try again.';
+    if (handoff) get('handoff-status').textContent = message;
+    else get('status').textContent = message;
+    return false;
+  }
+  recording = false;
+
+  const savedAfter = savedTotal(next);
+  const percentAfter = goalPercent(next);
+  const goal = next.goal;
+  const balanceAfter = remaining(next, sourcePurchase.category);
+
+  handoff = null;
+  clearHandoffTimer();
+  clearStoredPending();
+  clearCheckoutUI();
+  render();
+
+  let message;
+  if (kind === 'skipped') {
+    message = `Kept ${money(sourcePurchase.amount)} toward ${goal.name}. Goal: ${money(savedAfter)} of ${money(goal.target)} (${percentAfter}%). No spend recorded.`;
+  } else {
+    message = `Spend recorded as user-confirmed. ${sourcePurchase.category} balance is now ${balanceLabel(balanceAfter)}.`;
+  }
+  get('status').textContent = isSample ? `Sample · ${message}` : message;
+  get('status').focus();
+  return true;
+}
+
+/* ---------- UPI handoff ---------- */
+
+function clearHandoffTimer() {
+  if (handoffTimer) {
+    clearTimeout(handoffTimer);
+    handoffTimer = undefined;
+  }
+  if (blurTimer) {
+    clearTimeout(blurTimer);
+    blurTimer = undefined;
+  }
+}
+
+function hideHandoffPanel() {
+  get('handoff').hidden = true;
+  get('handoff-status').textContent = '';
+}
+
+function showHandoffPanel() {
+  get('scan-area').hidden = true;
+  get('result').hidden = true;
+  get('handoff').hidden = false;
+  get('status').textContent = '';
+}
+
+function persistHandoff() {
+  if (!handoff || handoff.sample) return true;
+  const ok = savePending({ purchase: handoff.purchase, stage: handoff.stage, startedAt: handoff.startedAt });
+  if (!ok) {
+    get('handoff-status').textContent = 'Couldn’t save this pending check on this device. Keep this tab open until you mark it paid or cancel.';
+  }
+  return ok;
+}
+
+function renderSummary(container, item) {
+  const rows = [['Payee', item.merchant]];
+  if (item.upi?.pa) rows.push(['UPI ID', item.upi.pa]);
+  rows.push(['Amount', money(item.amount)]);
+  rows.push(['Category', item.category]);
+  container.replaceChildren(...rows.map(([label, value]) => {
+    const row = document.createElement('div');
+    const dt = document.createElement('dt');
+    dt.textContent = label;
+    const dd = document.createElement('dd');
+    dd.textContent = value;
+    row.append(dt, dd);
+    return row;
+  }));
+}
+
+function actionButton(label, className, onClick) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.textContent = label;
+  if (className) button.className = className;
+  button.addEventListener('click', onClick);
+  return button;
+}
+
+function showOpening() {
+  clearHandoffTimer();
+  showHandoffPanel();
+  get('handoff-eyebrow').textContent = handoff.sample ? 'Simulated UPI app' : 'Opening UPI app';
+  get('handoff-title').textContent = handoff.sample ? 'Simulated handoff' : 'Opening your UPI app…';
+  get('handoff-copy').textContent = handoff.sample
+    ? 'In a real handoff, your UPI app would open with the payment details below. Ruk Ja never asks for your PIN.'
+    : 'Your UPI app should open with the payment details below. Enter your UPI PIN only inside that app.';
+  renderSummary(get('handoff-summary'), handoff.purchase);
+  get('handoff-fine').textContent = handoff.sample
+    ? 'This is a simulation. No app opened and no money moved.'
+    : 'If nothing opens, Ruk Ja will show manual checkout details in a moment.';
+
+  const actions = [];
+  if (handoff.sample) {
+    actions.push(actionButton('Simulate returning to Ruk Ja', '', () => showReturned()));
+    actions.push(actionButton('Cancel', 'secondary', cancelHandoff));
+  } else {
+    actions.push(actionButton('Cancel', 'secondary', cancelHandoff));
+    actions.push(actionButton('Pay manually instead', 'link-button', () => {
+      showManualHandoff('Choose manual checkout. Open your UPI app and pay using the details below, then come back and mark it as paid.');
+      persistHandoff();
+    }));
+  }
+  get('handoff-actions').replaceChildren(...actions);
+  get('handoff-status').textContent = '';
+  get('handoff-title').focus();
+}
+
+function showManualHandoff(reason) {
+  if (!handoff) return;
+  clearHandoffTimer();
+  handoff.stage = 'manual';
+  showHandoffPanel();
+  get('handoff-eyebrow').textContent = 'Manual checkout';
+  get('handoff-title').textContent = 'Pay manually in your UPI app';
+  get('handoff-copy').textContent = reason || handoff.handoffResult?.message || 'Open your UPI app and pay using the details below. Then come back and mark it as paid.';
+  renderSummary(get('handoff-summary'), handoff.purchase);
+  get('handoff-fine').textContent = 'Ruk Ja can’t verify the payment. Enter your UPI PIN only inside your UPI app. Mark as paid only if your app shows success.';
+
+  const actions = [];
+  const canRetry = !handoff.sample && handoff.handoffResult?.ok;
+  if (canRetry) actions.push(actionButton('Try opening UPI app again', 'secondary', retryHandoff));
+  if (handoff.purchase.upi?.pa) {
+    actions.push(actionButton('Copy UPI ID', 'secondary', () => copyText(handoff.purchase.upi.pa, 'UPI ID')));
+  }
+  actions.push(actionButton('Copy amount', 'secondary', () => copyText(amountText(handoff.purchase.amount), 'Amount')));
+  if (canRetry) actions.push(actionButton('Copy UPI link', 'secondary', () => copyText(handoff.handoffResult.uri, 'UPI link')));
+  actions.push(actionButton('Mark as paid', '', markPaid));
+  actions.push(actionButton('Cancel', 'secondary', cancelHandoff));
+  get('handoff-actions').replaceChildren(...actions);
+  get('handoff-status').textContent = '';
+  get('handoff-title').focus();
+}
+
+function showReturned() {
+  if (!handoff) return;
+  clearHandoffTimer();
+  handoff.stage = 'returned';
+  showHandoffPanel();
+  get('handoff-eyebrow').textContent = handoff.sample ? 'Simulated return' : 'Welcome back';
+  get('handoff-title').textContent = 'Payment not verified';
+  const restored = handoff.restored ? 'Your pending check was restored after reload. ' : '';
+  get('handoff-copy').textContent = `${restored}Opening a UPI app or returning to Ruk Ja doesn’t confirm payment. If your UPI app shows the payment succeeded, mark it as paid. Otherwise cancel — nothing is recorded until you choose.`;
+  renderSummary(get('handoff-summary'), handoff.purchase);
+  get('handoff-fine').textContent = 'Marking as paid records a spend labeled “user-confirmed” in this week’s budget. Ruk Ja never asks for your UPI PIN.';
+
+  const actions = [
+    actionButton('Mark as paid', '', markPaid),
+    actionButton('Cancel', 'secondary', cancelHandoff),
+  ];
+  if (!handoff.sample && handoff.handoffResult?.ok) {
+    actions.push(actionButton('Pay manually instead', 'link-button', () => {
+      showManualHandoff('Open your UPI app and pay using the details below. Then come back and mark it as paid.');
+      persistHandoff();
+    }));
+  }
+  get('handoff-actions').replaceChildren(...actions);
+  get('handoff-status').textContent = '';
+  get('handoff-title').focus();
+}
+
+function armHandoffWatch() {
+  clearHandoffTimer();
+  leftPage = false;
+  handoffTimer = setTimeout(() => {
+    if (handoff?.stage === 'opening' && !handoff.sample && !document.hidden && !leftPage) {
+      showManualHandoff('No UPI app opened automatically. Pay manually in your UPI app using the details below, or try the button again.');
+      persistHandoff();
+    }
+  }, HANDOFF_FALLBACK_MS);
+}
+
+function isMobileDevice() {
+  return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+}
+
+function navigateToUpi(uri) {
+  try {
+    if (isMobileDevice()) {
+      // On phones, hand off in the same tab so returning to the browser lands
+      // back on Ruk Ja and the "Mark as paid / Cancel" panel.
+      window.location.href = uri;
+      return true;
+    }
+    // On desktop, open the UPI link in a new tab/window so the Ruk Ja tab stays
+    // alive and interactive. Some desktop browsers leave the current tab stuck
+    // on a pending external-protocol navigation when a upi:// link is opened
+    // in place, which would make the manual-checkout fallback impossible to tap.
+    const link = document.createElement('a');
+    link.href = uri;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    link.style.display = 'none';
+    document.body.append(link);
+    link.click();
+    link.remove();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function startHandoff() {
+  if (!purchase || handoff) return;
+  const current = purchase;
+  const isSample = Boolean(sampleState);
+  const result = buildHandoff(current.upi, current.amount);
+  handoff = {
+    purchase: current,
+    sample: isSample,
+    stage: 'opening',
+    startedAt: Date.now(),
+    handoffResult: result,
+  };
+
+  if (isSample) {
+    if (!result.ok) {
+      showManualHandoff(result.message);
+      return;
+    }
+    showOpening();
+    return;
+  }
+
+  if (!result.ok) {
+    showManualHandoff(result.message);
+    persistHandoff();
+    return;
+  }
+
+  showOpening();
+  persistHandoff();
+  armHandoffWatch();
+  if (!navigateToUpi(result.uri)) {
+    showManualHandoff('Your browser blocked the UPI app handoff. Pay manually in your UPI app using the details below.');
+    persistHandoff();
+  }
+}
+
+function retryHandoff() {
+  if (!handoff || handoff.sample || !handoff.handoffResult?.ok) return;
+  handoff.stage = 'opening';
+  showOpening();
+  persistHandoff();
+  armHandoffWatch();
+  if (!navigateToUpi(handoff.handoffResult.uri)) {
+    showManualHandoff('Your browser blocked the UPI app handoff. Pay manually in your UPI app using the details below.');
+    persistHandoff();
+  }
+}
+
+function markPaid() {
+  if (!handoff || recording) return;
+  record('paid', handoff.purchase);
+}
+
+function cancelHandoff() {
+  if (!handoff) return;
+  const target = handoff.purchase;
+  const wasSample = handoff.sample;
+  handoff = null;
+  clearHandoffTimer();
+  clearStoredPending();
+  hideHandoffPanel();
+  showDecision(target);
+  get('status').textContent = wasSample
+    ? 'Sample · Payment not recorded. You can still skip or simulate again.'
+    : 'Payment not recorded. You can still skip this purchase or try again.';
+}
+
+async function copyText(text, label) {
+  let copied = false;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await Promise.race([
+        navigator.clipboard.writeText(text),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('clipboard timeout')), 500)),
+      ]);
+      copied = true;
+    }
+  } catch {
+    copied = false;
+  }
+  if (!copied) {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.append(area);
+    area.select();
+    try {
+      copied = document.execCommand('copy');
+    } catch {
+      copied = false;
+    }
+    area.remove();
+  }
+  get('handoff-status').textContent = copied
+    ? `${label} copied.`
+    : `Couldn’t copy automatically. ${label}: ${text}`;
+}
+
+/* ---------- Sample ---------- */
+
+function runSample() {
+  if (handoff) return;
+  stopCamera();
+  sampleState = {
+    ...clone(defaults),
+    entries: [{
+      id: 'sample-opening',
+      merchant: 'Campus Canteen',
+      amount: 41000,
+      category: 'Food',
+      kind: 'paid',
+      confirmed: 'user-confirmed',
+      time: Date.now(),
+    }],
+  };
+  const parsed = parseUpiUri(SAMPLE_URI);
+  const payment = { ...parsed.payment, source: 'sample' };
+  scanned = { payment, source: 'sample', label: 'Sample' };
+  render();
+  showDetails(payment, 'sample', 'Sample');
+  showDecision({
+    id: newId(),
+    merchant: 'Campus Café',
+    amount: 14000,
+    category: 'Food',
+    source: 'sample',
+    upi: payment,
+    sample: true,
+  });
+}
+
+/* ---------- Wiring ---------- */
+
+for (const category of categories) {
+  get('category').add(new Option(category, category));
+  get('quick-category').add(new Option(category, category));
+  const label = document.createElement('label');
+  const input = document.createElement('input');
+  label.htmlFor = input.id = `limit-${category}`;
+  label.textContent = `${category} weekly limit (₹)`;
+  input.inputMode = 'decimal';
+  input.required = true;
+  input.value = state.limits[category] / 100;
+  get('limits').append(label, input);
+}
+get('category').value = 'Food';
+get('quick-category').value = 'Food';
+get('goal-name').value = state.goal.name;
+get('goal-target').value = state.goal.target / 100;
+
+get('scan-camera').addEventListener('click', startCamera);
+get('camera-stop').addEventListener('click', () => {
+  stopCamera();
+  get('scan-camera').focus();
+});
+get('qr-file').addEventListener('change', async event => {
+  const file = event.target.files?.[0];
+  event.target.value = '';
+  if (file) await handleQrFile(file);
+});
+get('manual-toggle').addEventListener('click', () => showManualForm());
+get('manual-cancel').addEventListener('click', () => {
+  showScanStart();
+  get('status').textContent = '';
+  get('manual-toggle').focus();
+});
+get('scan-error-manual').addEventListener('click', () => showManualForm(errorPrefill ?? {}));
+get('scan-error-use-vpa').addEventListener('click', () => showManualForm({ vpa: errorPrefill?.vpa ?? '' }));
+
+for (const button of document.querySelectorAll('.demo-qr')) {
+  button.addEventListener('click', async () => {
+    const name = button.dataset.demo;
+    try {
+      const response = await fetch(`./demo-qr/${name}.png`);
+      if (!response.ok) throw new Error('missing');
+      const blob = await response.blob();
+      const file = new File([blob], `${name}.png`, { type: 'image/png' });
+      await handleQrFile(file);
+    } catch {
+      showScanError({ title: 'Demo QR couldn’t load', message: 'Run the app from its local server so the demo QR images are available, or upload your own QR image.' });
+    }
+  });
+}
+
+get('manual-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const result = createManualPayment({
+    vpa: get('manual-vpa').value,
+    name: get('manual-name').value,
+    amountText: get('manual-amount').value,
+  });
+  if (!result.ok) {
+    showManualError(`${result.title}. ${result.message}`);
+    if (result.code === 'invalid-vpa') get('manual-vpa').focus();
+    else if (result.code === 'missing-name') get('manual-name').focus();
+    else get('manual-amount').focus();
+    return;
+  }
+  hideManualError();
+  showDetails(result.payment, 'manual', 'Manual entry');
+});
+
+function useManualLink() {
+  const raw = get('manual-link').value.trim();
+  if (!raw) {
+    showManualError('Paste a UPI link that starts with upi://pay?...');
+    get('manual-link').focus();
+    return;
+  }
+  const result = parseUpiUri(raw);
+  if (!result.ok) {
+    showManualError(`${result.title}. ${result.message}`);
+    if (result.prefill?.vpa) get('manual-vpa').value = result.prefill.vpa;
+    return;
+  }
+  hideManualError();
+  showDetails(result.payment, 'qr', 'Pasted link');
+}
+get('manual-link-use').addEventListener('click', useManualLink);
+get('manual-link').addEventListener('keydown', event => {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    useManualLink();
+  }
+});
+
+function onDetailsEdited() {
+  hideDetailsError();
+  if (sampleState && scanned?.source === 'sample') {
+    sampleState = undefined;
+    resetToScan({ clearSample: false });
+    render();
+    get('status').textContent = 'Sample cleared. Scan a QR or enter details manually to check a real purchase.';
+    return;
+  }
+  if (purchase) {
+    clearDecision();
+    get('status').textContent = '';
+  }
+}
+get('details-form').addEventListener('input', onDetailsEdited);
+get('details-form').addEventListener('change', onDetailsEdited);
+
+get('details-form').addEventListener('submit', event => {
+  event.preventDefault();
+  if (!scanned) return;
+  const payment = scanned.payment;
+  const amount = parseAmount(get('amount').value);
+  const category = get('category').value;
+  let payeeName = payment.pn;
+
+  if (!payeeName) {
+    payeeName = get('details-payee-input').value.trim().slice(0, 80);
+    if (!payeeName) {
+      showDetailsError('Add the payee’s name so the budget check is clear.');
+      get('details-payee-input').focus();
+      return;
+    }
+  }
+  if (amount === null || amount <= 0) {
+    showDetailsError('Enter an amount above ₹0 with up to two decimals.');
+    get('amount').focus();
+    return;
+  }
+  if (payment.fixedAmount && amount !== payment.amount) {
+    showDetailsError(`This QR fixes the amount at ${money(payment.amount)}. It can’t be changed here.`);
+    return;
+  }
+  if (!categories.includes(category)) {
+    showDetailsError('Choose a spending category.');
+    get('category').focus();
+    return;
+  }
+  hideDetailsError();
+
+  const isSample = scanned.source === 'sample';
+  if (!isSample && sampleState) {
+    sampleState = undefined;
+    render();
+  }
+  showDecision({
+    id: newId(),
+    merchant: payeeName,
+    amount,
+    category,
+    source: scanned.source,
+    upi: payment,
+    sample: isSample,
+  });
+});
+
+get('details-clear').addEventListener('click', () => {
+  resetToScan();
+  get('status').textContent = '';
+  get('scan-camera').focus();
+});
+
+get('skip').addEventListener('click', () => record('skipped'));
+get('continue').addEventListener('click', startHandoff);
+get('reset').addEventListener('click', () => {
+  resetToScan();
+  get('status').textContent = 'Cleared. Scan a QR or enter details to check another purchase.';
+  get('scan-camera').focus();
+});
+get('sample').addEventListener('click', runSample);
+
+get('purchase').addEventListener('input', () => {
+  if (handoff) return;
+  if (sampleState) {
+    sampleState = undefined;
+    render();
+  }
+  clearDecision();
+  get('status').textContent = '';
+});
+
+get('purchase').addEventListener('submit', event => {
+  event.preventDefault();
+  if (handoff) {
+    get('status').textContent = 'Finish the pending UPI payment first: mark it as paid or cancel.';
+    return;
+  }
+  const amount = parseAmount(get('quick-amount').value);
+  const merchant = get('merchant').value.trim();
+  const category = get('quick-category').value;
+  if (!amount || !merchant) {
+    get('status').textContent = 'Enter a shop and an amount above ₹0 with up to two decimals.';
+    return;
+  }
+  if (sampleState) {
+    sampleState = undefined;
+    render();
+  }
+  scanned = undefined;
+  showDecision({
+    id: newId(),
+    merchant,
+    amount,
+    category,
+    source: 'quick',
+    upi: null,
+    sample: false,
+  });
+});
+
+get('settings').addEventListener('submit', event => {
+  event.preventDefault();
+  const limits = Object.fromEntries(categories.map(category =>
+    [category, parseAmount(get(`limit-${category}`).value)]));
+  const name = get('goal-name').value.trim();
+  const target = parseAmount(get('goal-target').value);
+  if (Object.values(limits).includes(null) || !name || !target) {
+    get('settings-status').textContent = 'Enter valid limits, a goal name, and a target above ₹0.';
+    return;
+  }
+  if (!save({ ...state, limits, goal: { name, target } })) {
+    get('settings-status').textContent = 'Could not save your settings on this device.';
+    return;
+  }
+  if (handoff?.sample) {
+    handoff = null;
+    clearHandoffTimer();
+    hideHandoffPanel();
+  }
+  sampleState = undefined;
+  if (!handoff) {
+    purchase = undefined;
+    scanned = undefined;
+    get('result').hidden = true;
+    showScanStart();
+  }
+  render();
+  get('settings-status').textContent = 'Settings saved.';
+});
+
+/* ---------- Return-to-app detection ---------- */
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    stopCamera();
+    if (handoff?.stage === 'opening' && !handoff.sample) {
+      leftPage = true;
+      clearHandoffTimer();
+    }
+  } else if (handoff?.stage === 'opening' && !handoff.sample && leftPage) {
+    showReturned();
+    persistHandoff();
+  }
+});
+
+window.addEventListener('pagehide', () => {
+  if (handoff?.stage === 'opening' && !handoff.sample) {
+    leftPage = true;
+    clearHandoffTimer();
+  }
+});
+
+window.addEventListener('pageshow', event => {
+  if (event.persisted && handoff?.stage === 'opening' && !handoff.sample) {
+    showReturned();
+    persistHandoff();
+  }
+});
+
+window.addEventListener('blur', () => {
+  if (handoff?.stage !== 'opening' || handoff.sample) return;
+  if (blurTimer) clearTimeout(blurTimer);
+  blurTimer = setTimeout(() => {
+    blurTimer = undefined;
+    if (handoff?.stage === 'opening' && !handoff.sample) {
+      leftPage = true;
+      if (handoffTimer) {
+        clearTimeout(handoffTimer);
+        handoffTimer = undefined;
+      }
+    }
+  }, 1500);
+});
+
+window.addEventListener('focus', () => {
+  if (blurTimer) {
+    clearTimeout(blurTimer);
+    blurTimer = undefined;
+  }
+  if (handoff?.stage === 'opening' && !handoff.sample && leftPage) {
+    showReturned();
+    persistHandoff();
+  }
+});
+
+/* ---------- Boot ---------- */
+
+render();
+
+const storedPending = loadPending();
+if (storedPending) {
+  handoff = {
+    purchase: storedPending.purchase,
+    sample: false,
+    stage: 'returned',
+    restored: true,
+    startedAt: storedPending.startedAt,
+    handoffResult: buildHandoff(storedPending.purchase.upi, storedPending.purchase.amount),
+  };
+  purchase = storedPending.purchase;
+  showReturned();
+  persistHandoff();
+  get('status').textContent = 'Pending payment restored after reload. Payment is not verified.';
+} else {
+  showScanStart();
+}
+if (loadWarning) get('status').textContent = loadWarning;

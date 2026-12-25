@@ -1,0 +1,23 @@
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+
+# Python and test artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.log
+*.y4m
+*.webm
+test-results/
+playwright-report/
+blob-report/
+coverage/
+
+# Node and OS artifacts
+node_modules/
+.DS_Store
+Thumbs.db
