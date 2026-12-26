@@ -21,3 +21,8 @@ coverage/
 node_modules/
 .DS_Store
 Thumbs.db
+
+# Local shared-household database (never commit user data)
+data/
+*.sqlite
+*.sqlite-*

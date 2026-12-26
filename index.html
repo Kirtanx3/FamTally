@@ -7,26 +7,34 @@
   <title>FamTally — Monthly household budget</title>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./styles.css">
-  <script type="module" src="./app.mjs"></script>
+  <!-- FAMTALLY_SHARED_BOOTSTRAP -->
+  <script type="module" src="./app.mjs?v=screens"></script>
 </head>
 <body>
   <main id="top">
     <header>
       <a class="brand" href="#top"><span class="brand-mark"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2M3 7v11a2 2 0 0 0 2 2h14v-5m-3-6h5v6h-5a3 3 0 1 1 0-6Z"/><path d="M16 12h.1"/></svg></span>FamTally</a>
-      <span class="privacy"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="10" width="12" height="10" rx="2"/><path d="M9 10V7a3 3 0 1 1 6 0v3"/></svg>Stored on this device</span>
+      <span class="privacy"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="10" width="12" height="10" rx="2"/><path d="M9 10V7a3 3 0 1 1 6 0v3"/></svg><span id="privacy-label">Stored on this device</span></span>
     </header>
-    <div class="hero">
-      <div>
-        <h1>Check before<br>you pay<span>.</span></h1>
-        <p class="intro">Scan a UPI QR and see what the purchase leaves in your monthly household budget.</p>
+    <section id="home-section" class="overview" aria-labelledby="overview-title">
+      <div class="overview-heading">
+        <h1 id="overview-title">Your month</h1>
+        <span class="month-pill" id="budget-month"></span>
       </div>
-      <div class="hero-art" aria-hidden="true">
-        <div class="hero-orbit"></div>
-        <div class="hero-tile"><span>₹</span></div>
+      <dl class="overview-totals" id="budget-summary">
+        <div class="overview-balance"><dt>Remaining</dt><dd id="household-remaining"></dd></div>
+        <div><dt>Spent</dt><dd id="household-spent"></dd></div>
+        <div><dt>Monthly budget</dt><dd id="household-limit"></dd></div>
+      </dl>
+      <progress id="household-progress" class="budget-progress" aria-label="Household monthly budget used"></progress>
+      <div class="overview-actions">
+        <a href="#checkout-section" class="button">Scan UPI QR</a>
+        <a href="#log-expense" class="overview-link">Log expense <span aria-hidden="true">↗</span></a>
+        <a href="#household-section" class="overview-link">Shared household <span aria-hidden="true">↗</span></a>
       </div>
-    </div>
+    </section>
     <div class="layout">
-      <section aria-labelledby="checkout-title" id="checkout-section">
+      <section aria-labelledby="checkout-title" id="checkout-section" hidden>
         <span class="section-icon"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4M6 12h12"/></svg></span>
         <h2 id="checkout-title" tabindex="-1">Check a UPI payment</h2>
 
@@ -156,6 +164,157 @@
 
         <p id="status" role="status" tabindex="-1"></p>
 
+      </section>
+
+      <section aria-labelledby="budget-title" id="budget-section" hidden>
+        <span class="section-icon"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2M3 7v11a2 2 0 0 0 2 2h14v-5m-3-6h5v6h-5a3 3 0 1 1 0-6Z"/><path d="M16 12h.1"/></svg></span>
+        <div class="section-head">
+          <h2 id="budget-title">Monthly budget</h2>
+        </div>
+        <p class="muted" id="budget-subtitle">Resets on the 1st of each month.</p>
+        <ul id="balances" class="budget-list"></ul>
+        <details id="budget-settings">
+          <summary id="budget-settings-summary">Edit monthly limits and goal</summary>
+          <p class="setup-note" id="budget-setup-note" hidden></p>
+          <form id="settings">
+            <p class="fine">Set a monthly limit for every category. Use 0 if you don’t budget for it.</p>
+            <div id="limits"></div>
+            <label for="goal-name">Savings goal</label>
+            <input id="goal-name" maxlength="60" required>
+            <label for="goal-target">Goal target (₹)</label>
+            <input id="goal-target" inputmode="decimal" required>
+            <button type="submit">Save monthly budget</button>
+            <p id="settings-status" role="status" tabindex="-1"></p>
+          </form>
+        </details>
+      </section>
+
+      <section aria-labelledby="goal-title" id="goal-section" hidden>
+        <span class="section-icon"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><path d="M12 12h.1"/></svg></span>
+        <h2 id="goal-title">Savings goal</h2>
+        <p id="goal-label"></p>
+        <progress id="goal-progress" aria-label="Savings goal progress"></progress>
+        <p class="goal-meta"><span id="goal-percent"></span><span id="goal-kept"></span></p>
+        <p class="muted">Tracks skipped purchases as money you chose to keep. It never moves money or records a spend.</p>
+      </section>
+
+      <section aria-labelledby="household-title" id="household-section" hidden>
+        <span class="section-icon"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0M16 5.5a3 3 0 0 1 0 5.8M17 14a5 5 0 0 1 4 5"/></svg></span>
+        <h2 id="household-title">Shared household</h2>
+        <p class="muted" id="household-intro">Sign in to share monthly limits and confirmed expenses across devices. Your single-device ledger stays on this device.</p>
+        <p id="shared-unavailable" class="setup-note" hidden>Shared household needs the FamTally server. Run <code>node server.mjs</code> and open the address it prints. The single-device ledger still works here.</p>
+        <p id="invite-notice" class="setup-note" hidden></p>
+
+        <div id="auth-signed-out" hidden>
+          <form id="auth-form" novalidate>
+            <div class="row">
+              <div>
+                <label for="auth-name">Name</label>
+                <input id="auth-name" maxlength="60" autocomplete="name" placeholder="e.g. Asha">
+              </div>
+              <div>
+                <label for="auth-email">Email</label>
+                <input id="auth-email" type="email" maxlength="254" autocomplete="email" placeholder="asha@example.com">
+              </div>
+            </div>
+            <label for="auth-password">Password</label>
+            <input id="auth-password" type="password" maxlength="200" autocomplete="current-password" placeholder="At least 8 characters">
+            <div class="actions">
+              <button type="submit" id="auth-register">Create account</button>
+              <button type="button" id="auth-login" class="secondary">Sign in</button>
+            </div>
+            <p id="auth-error" class="error" role="alert" hidden></p>
+          </form>
+        </div>
+
+        <div id="auth-signed-in" hidden>
+          <div class="household-head">
+            <p id="signed-in-as"></p>
+            <button type="button" id="sign-out" class="secondary">Sign out</button>
+          </div>
+          <label for="household-select">Ledger being viewed</label>
+          <select id="household-select"></select>
+          <p class="fine" id="ledger-mode-note"></p>
+
+          <div id="household-details" hidden>
+            <h3 id="household-name"></h3>
+            <p class="fine" id="household-role"></p>
+            <h4>Members</h4>
+            <ul id="household-members" class="member-list"></ul>
+
+            <div id="invite-owner" hidden>
+              <h4>Invite a member</h4>
+              <div class="row">
+                <div>
+                  <label for="invite-expiry">Invite expires in</label>
+                  <select id="invite-expiry">
+                    <option value="60">1 hour</option>
+                    <option value="1440" selected>24 hours</option>
+                    <option value="10080">7 days</option>
+                  </select>
+                </div>
+                <div class="invite-create-wrap">
+                  <button type="button" id="create-invite">Create invite</button>
+                </div>
+              </div>
+              <div id="invite-result" hidden>
+                <label for="invite-link">Invite link (share with the other person)</label>
+                <input id="invite-link" readonly>
+                <p class="fine" id="invite-expiry-text"></p>
+                <div class="actions">
+                  <button type="button" id="copy-invite" class="secondary">Copy invite link</button>
+                </div>
+              </div>
+            </div>
+            <p class="fine" id="invite-member-note" hidden>Only the household owner can create invites.</p>
+
+            <div id="transfer-area">
+              <h4>Bring this device’s ledger in</h4>
+              <p class="fine">Your single-device ledger stays on this device. Copying it to the shared household is explicit and never deletes local data.</p>
+              <button type="button" id="transfer-local" class="secondary">Copy this device’s ledger to household</button>
+              <div id="transfer-confirm-box" class="confirm-box" hidden>
+                <p id="transfer-confirm-text"></p>
+                <div class="actions">
+                  <button type="button" id="transfer-confirm">Copy ledger to household</button>
+                  <button type="button" id="transfer-cancel" class="secondary">Cancel</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <p id="household-empty" class="fine" hidden>You don’t belong to a household yet. Create one or accept an invite.</p>
+
+          <details id="create-household-details">
+            <summary>Create a household</summary>
+            <form id="create-household-form" novalidate>
+              <label for="household-name-input">Household name</label>
+              <input id="household-name-input" maxlength="60" placeholder="e.g. Sharma family" autocomplete="off">
+              <div class="actions"><button type="submit">Create household</button></div>
+            </form>
+          </details>
+
+          <details id="accept-invite-details">
+            <summary>Accept an invite</summary>
+            <form id="accept-invite-form" novalidate>
+              <label for="invite-token">Invite link or code</label>
+              <input id="invite-token" maxlength="500" autocomplete="off" placeholder="Paste the invite link or code">
+              <div class="actions"><button type="submit">Accept invite</button></div>
+              <p id="invite-error" class="error" role="alert" hidden></p>
+            </form>
+          </details>
+
+          <p id="household-error" class="error" role="alert" hidden></p>
+          <p id="household-status" role="status" tabindex="-1"></p>
+        </div>
+      </section>
+
+      <section aria-labelledby="activity-title" id="activity-section" hidden>
+        <span class="section-icon"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16"/><path d="M8 4v4m8 2v4m-6 2v4"/></svg></span>
+        <h2 id="activity-title">Recent activity</h2>
+        <div class="activity-filter">
+          <label for="activity-month">Month</label>
+          <select id="activity-month"></select>
+        </div>
         <details id="log-expense">
           <summary>Log cash or an already-paid expense</summary>
           <p class="fine">Use this for cash, card or UPI payments you already made. It records the expense immediately.</p>
@@ -190,62 +349,16 @@
             <p id="log-error" class="error" role="alert" hidden></p>
           </form>
         </details>
-      </section>
-
-      <section aria-labelledby="budget-title" id="budget-section">
-        <span class="section-icon"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2M3 7v11a2 2 0 0 0 2 2h14v-5m-3-6h5v6h-5a3 3 0 1 1 0-6Z"/><path d="M16 12h.1"/></svg></span>
-        <div class="section-head">
-          <h2 id="budget-title">Monthly budget</h2>
-          <span class="month-pill" id="budget-month"></span>
-        </div>
-        <p class="muted" id="budget-subtitle">Resets on the 1st of each month.</p>
-        <div class="budget-summary" id="budget-summary">
-          <div><span>Monthly budget</span><strong id="household-limit"></strong></div>
-          <div><span>Spent</span><strong id="household-spent"></strong></div>
-          <div><span>Remaining</span><strong id="household-remaining"></strong></div>
-        </div>
-        <progress id="household-progress" class="budget-progress" aria-label="Household monthly budget used"></progress>
-        <ul id="balances" class="budget-list"></ul>
-        <details id="budget-settings">
-          <summary id="budget-settings-summary">Edit monthly limits and goal</summary>
-          <p class="setup-note" id="budget-setup-note" hidden></p>
-          <form id="settings">
-            <p class="fine">Set a monthly limit for every category. Use 0 if you don’t budget for it.</p>
-            <div id="limits"></div>
-            <label for="goal-name">Savings goal</label>
-            <input id="goal-name" maxlength="60" required>
-            <label for="goal-target">Goal target (₹)</label>
-            <input id="goal-target" inputmode="decimal" required>
-            <button type="submit">Save monthly budget</button>
-            <p id="settings-status" role="status" tabindex="-1"></p>
-          </form>
-        </details>
-      </section>
-
-      <section aria-labelledby="goal-title" id="goal-section">
-        <span class="section-icon"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><path d="M12 12h.1"/></svg></span>
-        <h2 id="goal-title">Savings goal</h2>
-        <p id="goal-label"></p>
-        <progress id="goal-progress" aria-label="Savings goal progress"></progress>
-        <p class="goal-meta"><span id="goal-percent"></span><span id="goal-kept"></span></p>
-        <p class="muted">Tracks skipped purchases as money you chose to keep. It never moves money or records a spend.</p>
-      </section>
-
-      <section aria-labelledby="activity-title" id="activity-section">
-        <span class="section-icon"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16"/><path d="M8 4v4m8 2v4m-6 2v4"/></svg></span>
-        <h2 id="activity-title">Recent activity</h2>
-        <div class="activity-filter">
-          <label for="activity-month">Month</label>
-          <select id="activity-month"></select>
-        </div>
         <ul id="activity" class="activity-list"></ul>
         <p class="muted" id="empty">Confirmed spends and skipped purchases will appear here.</p>
       </section>
     </div>
     <nav class="app-nav" aria-label="FamTally sections">
+      <a href="#home-section" aria-current="page"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="m3 11 9-7 9 7M5 10v10h14V10m-9 10v-6h4v6"/></svg><span>Home</span></a>
       <a href="#budget-section"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v2M3 7v11a2 2 0 0 0 2 2h14v-5m-3-6h5v6h-5a3 3 0 1 1 0-6Z"/><path d="M16 12h.1"/></svg><span>Budget</span></a>
       <a href="#checkout-section" class="nav-scan"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4H4v4m12-4h4v4M4 16v4h4m12-4v4h-4M6 12h12"/></svg><span>Scan</span></a>
       <a href="#activity-section"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h16"/><path d="M8 4v4m8 2v4m-6 2v4"/></svg><span>Activity</span></a>
+      <a href="#household-section"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3"/><path d="M3 20a6 6 0 0 1 12 0M16 5.5a3 3 0 0 1 0 5.8M17 14a5 5 0 0 1 4 5"/></svg><span>Family</span></a>
       <a href="#goal-section"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><path d="M12 12h.1"/></svg><span>Goal</span></a>
     </nav>
   </main>

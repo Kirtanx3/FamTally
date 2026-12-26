@@ -66,7 +66,13 @@ def fresh(browser, viewport=None, time=None, timezone_id="Asia/Kolkata", storage
     return context, page, errors
 
 
+def go(page, hash_name):
+    page.evaluate("(h) => { if (window.location.hash !== '#' + h) window.location.hash = h; }", hash_name)
+    page.wait_for_timeout(60)
+
+
 def configure_budget(page, overrides=None):
+    go(page, "budget-section")
     limits = {**DEFAULT_LIMITS, **(overrides or {})}
     if not page.locator("#budget-settings").evaluate("el => el.open"):
         page.locator("#budget-settings summary").click()
@@ -78,6 +84,7 @@ def configure_budget(page, overrides=None):
 
 
 def upload(page, name):
+    go(page, "checkout-section")
     if page.locator("#details-form").is_visible():
         page.click("#details-clear")
     page.set_input_files("#qr-file", str(QR / name))
@@ -89,6 +96,7 @@ def upload(page, name):
 
 
 def log_expense(page, merchant, amount, category=None, method="cash", date=None):
+    go(page, "activity-section")
     if not page.locator("#log-expense").evaluate("el => el.open"):
         page.locator("#log-expense summary").click()
     page.fill("#log-merchant", merchant)
@@ -165,6 +173,7 @@ def test_setup_required_and_legacy_history(browser):
     check("legacy skip is not counted as spending", "₹0.00 spent" in row_text(page, "Household"), row_text(page, "Household"))
     check("legacy activity is preserved", "Campus Canteen" in text(page, "#activity") and "Eating Out (was Food)" in text(page, "#activity") and "Old Skip" in text(page, "#activity"), text(page, "#activity"))
     prev_key = page.evaluate("""() => { const d = new Date(); const p = new Date(d.getFullYear(), d.getMonth() - 1, 15); return `${p.getFullYear()}-${String(p.getMonth() + 1).padStart(2, '0')}`; }""")
+    go(page, "activity-section")
     page.select_option("#activity-month", prev_key)
     page.wait_for_timeout(100)
     check("previous-month legacy entry is accessible", "City Cab" in text(page, "#activity") and "Transport (was Travel)" in text(page, "#activity"), text(page, "#activity"))
@@ -276,6 +285,7 @@ def test_category_suggestions_and_correction(browser):
     check("manual bakery entry suggests Groceries & Bakery", page.input_value("#category") == "Groceries & Bakery")
     page.click("#details-clear")
 
+    go(page, "activity-section")
     if not page.locator("#log-expense").evaluate("el => el.open"):
         page.locator("#log-expense summary").click()
     page.fill("#log-merchant", "Shree Petrol Pump")
@@ -367,6 +377,7 @@ def test_month_rollover_and_previous_month_history(browser):
     options = [option.inner_text() for option in page2.locator("#activity-month option").all()]
     check("month filter lists January and December", any("January 2027" in option for option in options) and any("December 2026" in option for option in options), options)
     check("January activity is empty", "No entries for January 2027" in text(page2, "#empty"), text(page2, "#empty"))
+    go(page2, "activity-section")
     page2.select_option("#activity-month", "2026-12")
     page2.wait_for_timeout(100)
     check("December entry is still accessible", "Cash · logged" in text(page2, "#activity") and "Sunrise Bakery · Groceries & Bakery · 15 Dec 2026" in text(page2, "#activity"), text(page2, "#activity"))
@@ -545,6 +556,7 @@ def test_manual_entry_and_paste_link(browser):
     print("manual entry and pasted UPI link")
     context, page, errors = fresh(browser)
     configure_budget(page)
+    go(page, "checkout-section")
     page.click("#manual-toggle")
     page.click("#manual-form button[type=submit]")
     check("manual empty error", "Check the UPI ID" in text(page, "#manual-error"), text(page, "#manual-error"))
@@ -595,6 +607,7 @@ def test_manual_entry_and_paste_link(browser):
 def test_sample_isolation(browser):
     print("isolated sample: ₹140 bakery with ₹5,000 groceries budget")
     context, page, errors = fresh(browser)
+    go(page, "checkout-section")
     page.click("#sample")
     check("sample decision", text(page, "#decision") == "You’ll have ₹4,860.00 left.", text(page, "#decision"))
     check("sample before is ₹5,000", text(page, "#balance-before") == "₹5,000.00 left", text(page, "#balance-before"))
@@ -755,6 +768,7 @@ def test_camera_error_path(browser):
         errors = []
         page.on("pageerror", lambda error: errors.append(f"pageerror: {error}"))
         page.goto(BASE, wait_until="networkidle")
+        go(page, "checkout-section")
         page.click("#scan-camera")
         page.wait_for_selector("#scan-error:not([hidden])", timeout=3000)
         title = text(page, "#scan-error-title")

@@ -104,6 +104,7 @@ try {
 }
 
 let sampleState;
+let sharedSample = false;
 let purchase;
 let scanned;
 let handoff;
@@ -116,6 +117,23 @@ let decodeToken = 0;
 let activityMonth = monthKey(new Date());
 let logCategoryTouched = false;
 let detailsCategoryTouched = false;
+
+/* ---------- Shared household state ---------- */
+const sharedEnabled = window.__FAMTALLY_SHARED__ === true;
+const activeHouseholdKey = 'famtally-active-household';
+const viewModeKey = 'famtally-view-mode';
+let currentUser = null;
+let households = [];
+let activeHouseholdId = null;
+let householdInfo = null;
+let sharedState = null;
+let viewMode = 'local';
+let sharedPollTimer;
+let sharedPollBusy = false;
+let pendingInviteToken = '';
+let lastInvite = null;
+let storedPending = null;
+let sharedUnavailable = false;
 
 let cameraStream;
 let cameraFrame;
@@ -172,6 +190,142 @@ function loadPending() {
     clearStoredPending();
     return null;
   }
+}
+
+/* ---------- Shared household helpers ---------- */
+
+function activeState() {
+  if (sampleState) return sampleState;
+  if (viewMode === 'shared' && sharedState) return sharedState;
+  return state;
+}
+
+function isSharedView() {
+  return !sampleState && viewMode === 'shared' && Boolean(sharedState);
+}
+
+function currentHousehold() {
+  return households.find(household => household.id === activeHouseholdId) ?? null;
+}
+
+async function api(path, { method = 'GET', body } = {}) {
+  const options = { method, credentials: 'same-origin', headers: {} };
+  if (body !== undefined) {
+    options.headers['Content-Type'] = 'application/json';
+    options.body = JSON.stringify(body);
+  }
+  const response = await fetch(path, options);
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    data = null;
+  }
+  if (!response.ok) {
+    const error = new Error(data?.error || `Request failed (${response.status})`);
+    error.status = response.status;
+    error.code = data?.code;
+    throw error;
+  }
+  return data;
+}
+
+function applySharedResponse(data) {
+  if (data?.household) {
+    householdInfo = data.household;
+    const meta = {
+      id: data.household.id,
+      name: data.household.name,
+      ownerId: data.household.ownerId,
+      role: data.household.role,
+      memberCount: data.household.members?.length ?? 0,
+      version: data.household.version,
+    };
+    const index = households.findIndex(household => household.id === meta.id);
+    if (index >= 0) households[index] = { ...households[index], ...meta };
+    else households.push(meta);
+  }
+  if (data?.state) sharedState = data.state;
+}
+
+function persistViewMode() {
+  try {
+    localStorage.setItem(viewModeKey, viewMode);
+    if (activeHouseholdId) localStorage.setItem(activeHouseholdKey, activeHouseholdId);
+    else localStorage.removeItem(activeHouseholdKey);
+  } catch {
+    // The in-memory view still works if storage is unavailable.
+  }
+}
+
+function fillSettings(active) {
+  for (const input of get('limits').querySelectorAll('input[data-category]')) {
+    const value = active.limits?.[input.dataset.category];
+    input.value = Number.isInteger(value) ? value / 100 : '';
+  }
+  get('goal-name').value = active.goal?.name ?? '';
+  get('goal-target').value = active.goal?.target ? active.goal.target / 100 : '';
+}
+
+function setHouseholdError(message) {
+  const element = get('household-error');
+  element.textContent = message || '';
+  element.hidden = !message;
+}
+
+function setHouseholdStatus(message) {
+  get('household-status').textContent = message || '';
+}
+
+function showAuthError(message) {
+  get('auth-error').textContent = message;
+  get('auth-error').hidden = false;
+}
+
+function hideAuthError() {
+  get('auth-error').hidden = true;
+  get('auth-error').textContent = '';
+}
+
+function showInviteError(message) {
+  get('invite-error').textContent = message;
+  get('invite-error').hidden = false;
+}
+
+function hideInviteError() {
+  get('invite-error').hidden = true;
+  get('invite-error').textContent = '';
+}
+
+async function copyToClipboard(text) {
+  let copied = false;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await Promise.race([
+        navigator.clipboard.writeText(text),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('clipboard timeout')), 500)),
+      ]);
+      copied = true;
+    }
+  } catch {
+    copied = false;
+  }
+  if (!copied) {
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.append(area);
+    area.select();
+    try {
+      copied = document.execCommand('copy');
+    } catch {
+      copied = false;
+    }
+    area.remove();
+  }
+  return copied;
 }
 
 function list(id, items) {
@@ -239,7 +393,8 @@ function renderActivity(active) {
         month: 'short',
         ...(when.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' }),
       });
-    detail.textContent = `${entry.merchant} · ${categoryLabel(entry)}${dateText ? ` · ${dateText}` : ''}`;
+    const memberText = entry.memberName ? ` · Added by ${entry.memberName}` : '';
+    detail.textContent = `${entry.merchant} · ${categoryLabel(entry)}${memberText}${dateText ? ` · ${dateText}` : ''}`;
 
     item.append(top, detail);
     return item;
@@ -261,11 +416,12 @@ function renderBudget(active) {
   const configured = active.limitsConfigured === true;
   const totals = householdTotals(active, now);
 
-  get('budget-title').textContent = sampleState ? 'Sample monthly budget' : 'Monthly budget';
+  const shared = isSharedView();
+  get('budget-title').textContent = sampleState ? 'Sample monthly budget' : shared ? 'Shared monthly budget' : 'Monthly budget';
   get('budget-month').textContent = monthLabel(now);
-  get('budget-subtitle').textContent = configured
-    ? 'Resets on the 1st of each month.'
-    : 'Set monthly limits to apply the new household budget.';
+  get('budget-subtitle').textContent = shared
+    ? (configured ? 'Shared household · resets on the 1st of each month.' : 'Set monthly limits to apply the shared household budget.')
+    : (configured ? 'Resets on the 1st of each month.' : 'Set monthly limits to apply the new household budget.');
   get('household-limit').textContent = configured ? money(totals.limit) : 'Not set';
   get('household-spent').textContent = money(totals.spent);
   get('household-remaining').textContent = configured ? balanceLabel(totals.remaining) : 'Set limits';
@@ -329,13 +485,17 @@ function renderBudget(active) {
   }));
 
   const settings = get('budget-settings');
-  get('budget-settings-summary').textContent = configured ? 'Edit monthly limits and goal' : 'Set monthly limits';
+  get('budget-settings-summary').textContent = shared
+    ? (configured ? 'Edit shared monthly limits and goal' : 'Set shared monthly limits')
+    : (configured ? 'Edit monthly limits and goal' : 'Set monthly limits');
   const note = get('budget-setup-note');
   if (!configured) {
     note.hidden = false;
-    note.textContent = active.legacyLimits
-      ? 'Your old weekly limits were retired. Set monthly limits to apply the new household budget. Your expense history is preserved.'
-      : 'Set a monthly limit for every category, then save to apply the new household budget. Your expense history is preserved.';
+    note.textContent = shared
+      ? 'Set a monthly limit for every category, then save to apply the shared household budget. Your expense history is preserved.'
+      : active.legacyLimits
+        ? 'Your old weekly limits were retired. Set monthly limits to apply the new household budget. Your expense history is preserved.'
+        : 'Set a monthly limit for every category, then save to apply the new household budget. Your expense history is preserved.';
   } else {
     note.hidden = true;
     note.textContent = '';
@@ -344,7 +504,8 @@ function renderBudget(active) {
 }
 
 function render() {
-  const active = sampleState ?? state;
+  const active = activeState();
+  const shared = isSharedView();
   renderBudget(active);
 
   const saved = savedTotal(active);
@@ -357,8 +518,10 @@ function render() {
   get('goal-kept').textContent = saved > 0 ? `${money(saved)} kept by skipping` : 'Nothing kept yet';
 
   renderActivity(active);
-  get('goal-title').textContent = sampleState ? 'Sample savings goal' : 'Savings goal';
-  get('activity-title').textContent = sampleState ? 'Sample activity' : 'Recent activity';
+  get('goal-title').textContent = sampleState ? 'Sample savings goal' : shared ? 'Shared savings goal' : 'Savings goal';
+  get('activity-title').textContent = sampleState ? 'Sample activity' : shared ? 'Shared activity' : 'Recent activity';
+  const privacy = get('privacy-label');
+  if (privacy) privacy.textContent = shared ? 'Shared household · synced' : 'Stored on this device';
 }
 
 /* ---------- Scan / details UI ---------- */
@@ -434,6 +597,8 @@ function parseLogDate(value) {
 }
 
 function openBudgetSetup() {
+  window.location.hash = 'budget-section';
+  renderScreen();
   const settings = get('budget-settings');
   settings.open = true;
   get('budget-section').scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -442,8 +607,9 @@ function openBudgetSetup() {
 }
 
 function leaveSample() {
-  if (!sampleState) return;
+  if (!sampleState && !sharedSample) return;
   sampleState = undefined;
+  sharedSample = false;
   if (handoff?.sample) {
     handoff = null;
     clearHandoffTimer();
@@ -468,6 +634,7 @@ function leaveSample() {
 function clearCheckoutUI() {
   stopCamera();
   decodeToken++;
+  sharedSample = false;
   scanned = undefined;
   purchase = undefined;
   get('result').hidden = true;
@@ -575,7 +742,9 @@ function showDetails(payment, source, label) {
   if (payment.note) notes.push(`Note from QR: ${payment.note}`);
   if (!payment.pn) notes.push('Payee name wasn’t in the QR; the name you enter is only for your budget.');
   if (isManual) notes.push('No QR scanned. FamTally builds the UPI link from these details.');
-  if (isSample) notes.push('Sample only. Nothing here touches your real budget or opens a real UPI app.');
+  if (isSample) notes.push(sharedSample
+    ? 'Sample only. No real UPI app opens; marking as paid records this ₹140 expense in the shared household.'
+    : 'Sample only. Nothing here touches your real budget or opens a real UPI app.');
   if (source === 'qr' && !payment.fixedAmount && !payment.signed) notes.push(`No amount in this ${sourceWord}. FamTally adds the amount you enter to the original payment link.`);
   if (source === 'qr' && payment.signed && !payment.fixedAmount) notes.push(`This signed ${sourceWord} has no amount. FamTally can’t add one without breaking the signature, so checkout will be manual.`);
   get('details-note').textContent = notes.join(' ');
@@ -890,7 +1059,7 @@ function showDecision(next) {
   stopCamera();
   hideScanError();
   purchase = next;
-  const active = sampleState ?? state;
+  const active = activeState();
   const before = remaining(active, next.category);
   if (before === null) {
     get('status').textContent = 'Set your monthly limits first.';
@@ -914,8 +1083,12 @@ function showDecision(next) {
   const reached = nextSaved >= goal.target ? ' Goal reached!' : '';
   get('skip-impact').textContent = `Skip and keep ${money(next.amount)} toward ${goal.name}: ${money(saved)} → ${money(nextSaved)} of ${money(goal.target)} (${nextPercent}%).${reached} No spend is recorded.`;
 
-  get('sample-note').hidden = !sampleState;
-  get('continue').textContent = sampleState ? 'Simulate UPI app' : 'Open UPI app';
+  const sampleNote = get('sample-note');
+  sampleNote.hidden = !sampleState && !sharedSample;
+  sampleNote.textContent = sharedSample
+    ? 'Sample checkout. Marking as paid records this ₹140 expense in the shared household.'
+    : 'Sample checkout. Activity stays in the demo and never touches your real budget.';
+  get('continue').textContent = (sampleState || sharedSample) ? 'Simulate UPI app' : 'Open UPI app';
   get('skip').textContent = 'Skip';
   get('result').hidden = false;
   get('handoff').hidden = true;
@@ -926,9 +1099,13 @@ function showDecision(next) {
 
 /* ---------- Recording ---------- */
 
-function record(kind, sourcePurchase = purchase) {
+async function record(kind, sourcePurchase = purchase) {
   if (!sourcePurchase || recording) return false;
-  const active = sampleState ?? state;
+  const targetHouseholdId = handoff?.householdId || (isSharedView() ? activeHouseholdId : null);
+  const shared = Boolean(targetHouseholdId);
+  const active = shared && targetHouseholdId === activeHouseholdId && sharedState
+    ? sharedState
+    : (sampleState ?? state);
   const isSample = Boolean(sampleState);
 
   if (active.entries.some(entry => entry.id === sourcePurchase.id)) {
@@ -962,6 +1139,56 @@ function record(kind, sourcePurchase = purchase) {
   if (kind === 'paid') {
     entry.confirmed = 'user-confirmed';
     entry.method = sourcePurchase.method ?? 'upi';
+  }
+
+  if (shared) {
+    try {
+      const data = await api(`/api/households/${encodeURIComponent(targetHouseholdId)}/entries`, {
+        method: 'POST',
+        body: { entry },
+      });
+      if (activeHouseholdId !== targetHouseholdId) {
+        activeHouseholdId = targetHouseholdId;
+        viewMode = 'shared';
+        persistViewMode();
+      }
+      applySharedResponse(data);
+      recording = false;
+      handoff = null;
+      clearHandoffTimer();
+      clearStoredPending();
+      clearCheckoutUI();
+      activityMonth = monthKey(new Date(entry.time));
+      render();
+      startSharedPolling();
+      if (data.duplicate) {
+        get('status').textContent = 'Already recorded. Nothing was added twice.';
+        get('status').focus();
+        return false;
+      }
+      const next = sharedState;
+      const savedAfter = savedTotal(next);
+      const percentAfter = goalPercent(next);
+      const goal = next.goal;
+      const balanceAfter = remaining(next, sourcePurchase.category);
+      let message;
+      if (kind === 'skipped') {
+        message = `Kept ${money(sourcePurchase.amount)} toward ${goal.name}. Goal: ${money(savedAfter)} of ${money(goal.target)} (${percentAfter}%). No spend recorded.`;
+      } else {
+        message = `Spend recorded as user-confirmed by ${currentUser?.name || 'member'}. ${sourcePurchase.category} balance is now ${balanceAfter === null ? 'set' : balanceLabel(balanceAfter)}.`;
+      }
+      get('status').textContent = message;
+      get('status').focus();
+      return true;
+    } catch (error) {
+      recording = false;
+      const message = error.status === 403
+        ? 'You are not a member of this household, so nothing was recorded.'
+        : `Could not record this expense in the shared household. ${error.message}`;
+      if (handoff) get('handoff-status').textContent = message;
+      else get('status').textContent = message;
+      return false;
+    }
   }
 
   const next = { ...active, entries: [entry, ...active.entries] };
@@ -999,14 +1226,15 @@ function record(kind, sourcePurchase = purchase) {
   return true;
 }
 
-function recordManualExpense({ merchant, amount, category, method, time }) {
+async function recordManualExpense({ merchant, amount, category, method, time }) {
   if (recording) return false;
   if (handoff) {
     get('status').textContent = 'Finish the pending UPI payment first: mark it as paid or cancel.';
     return false;
   }
   leaveSample();
-  const active = state;
+  const shared = isSharedView();
+  const active = activeState();
   recording = true;
   const entry = {
     id: newId(),
@@ -1020,6 +1248,46 @@ function recordManualExpense({ merchant, amount, category, method, time }) {
     confirmed: 'user-confirmed',
     upi: null,
   };
+
+  if (shared) {
+    try {
+      const data = await api(`/api/households/${encodeURIComponent(activeHouseholdId)}/entries`, {
+        method: 'POST',
+        body: { entry },
+      });
+      applySharedResponse(data);
+      recording = false;
+      purchase = undefined;
+      get('result').hidden = true;
+      activityMonth = monthKey(new Date(time));
+      render();
+      startSharedPolling();
+      const next = sharedState;
+      const methodLabel = method === 'cash' ? 'Cash' : 'Already paid';
+      const entryMonth = monthKey(new Date(time));
+      const currentMonth = monthKey(new Date());
+      let message = `${methodLabel} expense logged: ${money(amount)} at ${merchant}.`;
+      if (entryMonth !== currentMonth) {
+        message += ` Logged in ${monthLabel(entryMonth)}; ${monthLabel(currentMonth)} totals are unchanged.`;
+      } else if (next.limitsConfigured) {
+        const spent = spentInMonth(next, category, new Date(time));
+        const left = remaining(next, category, new Date(time));
+        message += ` ${category}: ${money(spent)} spent, ${left === null ? 'set limit' : balanceLabel(left)}.`;
+      } else {
+        message += ' Set your monthly limits to see what remains.';
+      }
+      message += ` Added by ${currentUser?.name || 'member'}.`;
+      get('status').textContent = message;
+      return true;
+    } catch (error) {
+      recording = false;
+      showLogError(error.status === 403
+        ? 'You are not a member of this household, so nothing was logged.'
+        : `Could not log this expense in the shared household. ${error.message}`);
+      return false;
+    }
+  }
+
   const next = { ...active, entries: [entry, ...active.entries] };
   if (!save(next)) {
     recording = false;
@@ -1077,7 +1345,12 @@ function showHandoffPanel() {
 
 function persistHandoff() {
   if (!handoff || handoff.sample) return true;
-  const ok = savePending({ purchase: handoff.purchase, stage: handoff.stage, startedAt: handoff.startedAt });
+  const ok = savePending({
+    purchase: handoff.purchase,
+    stage: handoff.stage,
+    startedAt: handoff.startedAt,
+    householdId: handoff.householdId ?? null,
+  });
   if (!ok) {
     get('handoff-status').textContent = 'Couldn’t save this pending check on this device. Keep this tab open until you mark it paid or cancel.';
   }
@@ -1235,13 +1508,14 @@ function navigateToUpi(uri) {
 function startHandoff() {
   if (!purchase || handoff) return;
   const current = purchase;
-  const isSample = Boolean(sampleState);
+  const isSample = Boolean(sampleState) || sharedSample;
   const result = buildHandoff(current.upi, current.amount);
   handoff = {
     purchase: current,
     sample: isSample,
     stage: 'opening',
     startedAt: Date.now(),
+    householdId: isSharedView() ? activeHouseholdId : null,
     handoffResult: result,
   };
 
@@ -1301,33 +1575,7 @@ function cancelHandoff() {
 }
 
 async function copyText(text, label) {
-  let copied = false;
-  try {
-    if (navigator.clipboard?.writeText) {
-      await Promise.race([
-        navigator.clipboard.writeText(text),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('clipboard timeout')), 500)),
-      ]);
-      copied = true;
-    }
-  } catch {
-    copied = false;
-  }
-  if (!copied) {
-    const area = document.createElement('textarea');
-    area.value = text;
-    area.setAttribute('readonly', '');
-    area.style.position = 'fixed';
-    area.style.opacity = '0';
-    document.body.append(area);
-    area.select();
-    try {
-      copied = document.execCommand('copy');
-    } catch {
-      copied = false;
-    }
-    area.remove();
-  }
+  const copied = await copyToClipboard(text);
   get('handoff-status').textContent = copied
     ? `${label} copied.`
     : `Couldn’t copy automatically. ${label}: ${text}`;
@@ -1338,6 +1586,28 @@ async function copyText(text, label) {
 function runSample() {
   if (handoff) return;
   stopCamera();
+  if (sampleState) leaveSample();
+  const parsed = parseUpiUri(SAMPLE_URI);
+  const payment = { ...parsed.payment, source: 'sample' };
+  if (isSharedView()) {
+    sharedSample = true;
+    sampleState = undefined;
+    scanned = { payment, source: 'sample', label: 'Sample' };
+    activityMonth = monthKey(new Date());
+    render();
+    showDetails(payment, 'sample', 'Sample');
+    showDecision({
+      id: newId(),
+      merchant: 'Sunrise Bakery',
+      amount: 14000,
+      category: SAMPLE_CATEGORY,
+      source: 'sample',
+      upi: payment,
+      sample: true,
+    });
+    return;
+  }
+  sharedSample = false;
   sampleState = {
     version: 2,
     limitsConfigured: true,
@@ -1345,8 +1615,6 @@ function runSample() {
     goal: clone(defaults.goal),
     entries: [],
   };
-  const parsed = parseUpiUri(SAMPLE_URI);
-  const payment = { ...parsed.payment, source: 'sample' };
   scanned = { payment, source: 'sample', label: 'Sample' };
   activityMonth = monthKey(new Date());
   render();
@@ -1462,8 +1730,9 @@ get('manual-link').addEventListener('keydown', event => {
 
 function onDetailsEdited() {
   hideDetailsError();
-  if (sampleState && scanned?.source === 'sample') {
+  if ((sampleState || sharedSample) && scanned?.source === 'sample') {
     sampleState = undefined;
+    sharedSample = false;
     resetToScan({ clearSample: false });
     render();
     get('status').textContent = 'Sample cleared. Scan a QR or enter details manually to check a real purchase.';
@@ -1517,7 +1786,8 @@ get('details-form').addEventListener('submit', event => {
   }
 
   const isSample = scanned.source === 'sample';
-  if (!isSample && !state.limitsConfigured) {
+  const active = activeState();
+  if (!isSample && !active.limitsConfigured) {
     showDetailsError('Set your monthly limits first, then check this purchase against your monthly budget.');
     openBudgetSetup();
     return;
@@ -1564,9 +1834,9 @@ get('log-category').addEventListener('change', () => {
 get('log-form').addEventListener('input', () => {
   hideLogError();
   if (handoff) return;
-  if (sampleState) leaveSample();
+  if (sampleState || sharedSample) leaveSample();
 });
-get('log-form').addEventListener('submit', event => {
+get('log-form').addEventListener('submit', async event => {
   event.preventDefault();
   hideLogError();
   if (handoff) {
@@ -1612,7 +1882,7 @@ get('log-form').addEventListener('submit', event => {
     return;
   }
   const time = chosenStart === todayStart ? Date.now() : date.getTime();
-  if (recordManualExpense({ merchant, amount, category, method, time })) {
+  if (await recordManualExpense({ merchant, amount, category, method, time })) {
     get('log-merchant').value = '';
     get('log-amount').value = '';
     get('log-date').value = dateInputValue();
@@ -1625,10 +1895,10 @@ get('log-form').addEventListener('submit', event => {
 
 get('activity-month').addEventListener('change', event => {
   activityMonth = event.target.value;
-  renderActivity(sampleState ?? state);
+  renderActivity(activeState());
 });
 
-get('settings').addEventListener('submit', event => {
+get('settings').addEventListener('submit', async event => {
   event.preventDefault();
   const inputs = [...get('limits').querySelectorAll('input[data-category]')];
   const limits = {};
@@ -1651,6 +1921,39 @@ get('settings').addEventListener('submit', event => {
     if (firstInvalid) firstInvalid.focus();
     return;
   }
+  if (isSharedView()) {
+    try {
+      const data = await api(`/api/households/${encodeURIComponent(activeHouseholdId)}/budget`, {
+        method: 'PUT',
+        body: { limits, goal: { name, target } },
+      });
+      applySharedResponse(data);
+      if (handoff?.sample) {
+        handoff = null;
+        clearHandoffTimer();
+        hideHandoffPanel();
+      }
+      sampleState = undefined;
+      sharedSample = false;
+      if (!handoff) {
+        purchase = undefined;
+        scanned = undefined;
+        get('result').hidden = true;
+        showScanStart();
+      }
+      get('budget-settings').open = false;
+      hideDetailsError();
+      render();
+      renderHouseholdPanel();
+      get('settings-status').textContent = `Monthly budget saved for ${monthLabel(new Date())} in ${householdInfo?.name || 'the shared household'}.`;
+      get('settings-status').focus();
+    } catch (error) {
+      get('settings-status').textContent = error.status === 403
+        ? 'You are not a member of this household, so the budget was not saved.'
+        : `Could not save the shared monthly budget. ${error.message}`;
+    }
+    return;
+  }
   if (!save({ ...state, version: 2, limitsConfigured: true, limits, goal: { name, target } })) {
     get('settings-status').textContent = 'Could not save your monthly budget on this device.';
     return;
@@ -1661,6 +1964,7 @@ get('settings').addEventListener('submit', event => {
     hideHandoffPanel();
   }
   sampleState = undefined;
+  sharedSample = false;
   if (!handoff) {
     purchase = undefined;
     scanned = undefined;
@@ -1672,6 +1976,522 @@ get('settings').addEventListener('submit', event => {
   render();
   get('settings-status').textContent = `Monthly budget saved for ${monthLabel(new Date())}.`;
   get('settings-status').focus();
+});
+
+/* ---------- Shared household UI ---------- */
+
+function renderHouseholdPanel() {
+  const unavailable = get('shared-unavailable');
+  const signedOut = get('auth-signed-out');
+  const signedIn = get('auth-signed-in');
+  const notice = get('invite-notice');
+  if (!sharedEnabled || sharedUnavailable) {
+    unavailable.hidden = false;
+    signedOut.hidden = true;
+    signedIn.hidden = true;
+    notice.hidden = true;
+    return;
+  }
+  unavailable.hidden = true;
+  if (!currentUser) {
+    signedOut.hidden = false;
+    signedIn.hidden = true;
+    if (pendingInviteToken) {
+      notice.hidden = false;
+      notice.textContent = 'You have a household invite. Sign in or create an account, then accept it below.';
+    } else {
+      notice.hidden = true;
+      notice.textContent = '';
+    }
+    return;
+  }
+  signedOut.hidden = true;
+  signedIn.hidden = false;
+  get('signed-in-as').textContent = `Signed in as ${currentUser.name} (${currentUser.email})`;
+
+  const select = get('household-select');
+  const options = [];
+  const localOption = document.createElement('option');
+  localOption.value = 'local';
+  localOption.textContent = 'This device only (single-device ledger)';
+  options.push(localOption);
+  for (const household of households) {
+    const option = document.createElement('option');
+    option.value = household.id;
+    option.textContent = `${household.name}${household.role === 'owner' ? ' (owner)' : ''}`;
+    options.push(option);
+  }
+  select.replaceChildren(...options);
+  select.value = viewMode === 'shared' && activeHouseholdId ? activeHouseholdId : 'local';
+
+  const note = get('ledger-mode-note');
+  if (viewMode === 'shared' && householdInfo) {
+    note.textContent = `You are viewing the shared ledger for ${householdInfo.name}. New expenses are attributed to ${currentUser.name}.`;
+  } else {
+    note.textContent = 'You are viewing this device’s ledger. Changes here stay on this device.';
+  }
+
+  const hasHousehold = Boolean(activeHouseholdId && householdInfo);
+  get('household-details').hidden = !hasHousehold;
+  get('household-empty').hidden = hasHousehold;
+  if (hasHousehold) {
+    get('household-name').textContent = householdInfo.name;
+    const role = householdInfo.role === 'owner' ? 'Owner' : 'Member';
+    get('household-role').textContent = `${role} · ${householdInfo.members.length} member${householdInfo.members.length === 1 ? '' : 's'}`;
+    get('household-members').replaceChildren(...householdInfo.members.map(member => {
+      const item = document.createElement('li');
+      item.textContent = `${member.name} (${member.email}) · ${member.role === 'owner' ? 'Owner' : 'Member'}${member.id === currentUser.id ? ' · you' : ''}`;
+      return item;
+    }));
+    const isOwner = householdInfo.role === 'owner';
+    get('invite-owner').hidden = !isOwner;
+    get('invite-member-note').hidden = isOwner;
+    if (isOwner && lastInvite && lastInvite.householdId === householdInfo.id) {
+      get('invite-result').hidden = false;
+      get('invite-link').value = lastInvite.url;
+      get('invite-expiry-text').textContent = `Expires ${new Date(lastInvite.expiresAt).toLocaleString('en-IN')}. Share this link with the other person.`;
+    } else {
+      get('invite-result').hidden = true;
+    }
+    const localEntries = state.entries.length;
+    const localConfigured = state.limitsConfigured === true;
+    get('transfer-confirm-text').textContent = `Copy ${localConfigured ? 'this device’s monthly limits and goal' : 'no monthly limits (this device’s budget is not set up)'} and ${localEntries} expense${localEntries === 1 ? '' : 's'} into ${householdInfo.name}. Existing household expenses are kept; matching expense IDs are skipped. This device’s ledger is not deleted.`;
+  } else {
+    get('invite-owner').hidden = true;
+    get('invite-member-note').hidden = true;
+    get('invite-result').hidden = true;
+  }
+
+  if (households.length === 0) get('create-household-details').open = true;
+  if (pendingInviteToken || households.length === 0) get('accept-invite-details').open = true;
+  const tokenInput = get('invite-token');
+  if (pendingInviteToken && !tokenInput.value) tokenInput.value = pendingInviteToken;
+  if (pendingInviteToken) {
+    notice.hidden = false;
+    notice.textContent = 'You have a household invite. Accept it below to join the shared ledger.';
+  } else {
+    notice.hidden = true;
+    notice.textContent = '';
+  }
+}
+
+function stopSharedPolling() {
+  if (sharedPollTimer) {
+    clearInterval(sharedPollTimer);
+    sharedPollTimer = undefined;
+  }
+}
+
+function startSharedPolling() {
+  stopSharedPolling();
+  if (!sharedEnabled || viewMode !== 'shared') return;
+  sharedPollTimer = setInterval(() => {
+    if (document.visibilityState === 'visible') refreshShared();
+  }, 2500);
+}
+
+function handleSignedOut(message = '') {
+  currentUser = null;
+  households = [];
+  activeHouseholdId = null;
+  householdInfo = null;
+  sharedState = null;
+  viewMode = 'local';
+  lastInvite = null;
+  stopSharedPolling();
+  persistViewMode();
+  get('invite-token').value = '';
+  fillSettings(state);
+  render();
+  renderHouseholdPanel();
+  setHouseholdError('');
+  if (message) showAuthError(message);
+}
+
+async function refreshShared({ force = false } = {}) {
+  if (!sharedEnabled || !currentUser || !activeHouseholdId || sharedPollBusy) return;
+  const householdId = activeHouseholdId;
+  sharedPollBusy = true;
+  try {
+    const data = await api(`/api/households/${encodeURIComponent(householdId)}`);
+    if (householdId !== activeHouseholdId) return;
+    const changed = !sharedState || data.state.version !== sharedState.version || force;
+    applySharedResponse(data);
+    if (changed) {
+      if (viewMode === 'shared') {
+        render();
+        if (!get('budget-settings').open) fillSettings(sharedState);
+        if (purchase && !handoff && !sampleState && !sharedSample && !get('checkout-section').hidden && !get('result').hidden) {
+          showDecision(purchase);
+        }
+      }
+      renderHouseholdPanel();
+    }
+  } catch (error) {
+    if (error.status === 401) {
+      handleSignedOut('Your session expired. Sign in again to sync the shared household.');
+    } else if (error.status === 403 || error.status === 404) {
+      households = households.filter(household => household.id !== activeHouseholdId);
+      activeHouseholdId = null;
+      householdInfo = null;
+      sharedState = null;
+      viewMode = 'local';
+      persistViewMode();
+      stopSharedPolling();
+      fillSettings(state);
+      render();
+      renderHouseholdPanel();
+      setHouseholdError('You no longer have access to that household. Showing this device’s ledger.');
+    } else if (force) {
+      setHouseholdError(error.message);
+    }
+  } finally {
+    sharedPollBusy = false;
+  }
+}
+
+async function switchView(mode, householdId = activeHouseholdId) {
+  setHouseholdError('');
+  get('transfer-confirm-box').hidden = true;
+  if (mode === 'shared') {
+    if (!currentUser || !householdId) return;
+    if (handoff) {
+      setHouseholdError('Finish or cancel the pending UPI payment before switching ledgers.');
+      renderHouseholdPanel();
+      return;
+    }
+    if (scanned || purchase || sampleState || sharedSample) resetToScan();
+    if (activeHouseholdId !== householdId || !sharedState) {
+      try {
+        const data = await api(`/api/households/${encodeURIComponent(householdId)}`);
+        activeHouseholdId = householdId;
+        applySharedResponse(data);
+      } catch (error) {
+        if (error.status === 401) {
+          handleSignedOut('Your session expired. Sign in again to sync the shared household.');
+          return;
+        }
+        setHouseholdError(error.message);
+        renderHouseholdPanel();
+        return;
+      }
+    }
+    viewMode = 'shared';
+    persistViewMode();
+    fillSettings(sharedState);
+    render();
+    renderHouseholdPanel();
+    startSharedPolling();
+  } else {
+    if (handoff) {
+      setHouseholdError('Finish or cancel the pending UPI payment before switching ledgers.');
+      renderHouseholdPanel();
+      return;
+    }
+    if (scanned || purchase || sampleState || sharedSample) resetToScan();
+    viewMode = 'local';
+    persistViewMode();
+    fillSettings(state);
+    render();
+    renderHouseholdPanel();
+    stopSharedPolling();
+  }
+}
+
+async function afterAuth(user) {
+  currentUser = user;
+  const data = await api('/api/me');
+  households = data.households || [];
+  const storedHousehold = localStorage.getItem(activeHouseholdKey);
+  const storedMode = localStorage.getItem(viewModeKey);
+  let targetId = households.some(household => household.id === storedHousehold)
+    ? storedHousehold
+    : households[0]?.id || null;
+  if (targetId) {
+    activeHouseholdId = targetId;
+    try {
+      const householdData = await api(`/api/households/${encodeURIComponent(targetId)}`);
+      applySharedResponse(householdData);
+      viewMode = storedMode === 'local' ? 'local' : 'shared';
+    } catch {
+      activeHouseholdId = null;
+      householdInfo = null;
+      sharedState = null;
+      viewMode = 'local';
+    }
+  } else {
+    activeHouseholdId = null;
+    householdInfo = null;
+    sharedState = null;
+    viewMode = 'local';
+  }
+  persistViewMode();
+  fillSettings(activeState());
+  render();
+  renderHouseholdPanel();
+  if (viewMode === 'shared') startSharedPolling();
+  else stopSharedPolling();
+  if (pendingInviteToken && window.location.hash !== '#household-section') {
+    window.location.hash = 'household-section';
+  }
+}
+
+async function initShared() {
+  if (!sharedEnabled) {
+    renderHouseholdPanel();
+    return;
+  }
+  try {
+    const data = await api('/api/me');
+    sharedUnavailable = false;
+    currentUser = data.user || null;
+    households = data.households || [];
+    if (!currentUser) {
+      renderHouseholdPanel();
+      return;
+    }
+    const storedHousehold = localStorage.getItem(activeHouseholdKey);
+    const storedMode = localStorage.getItem(viewModeKey);
+    const pendingHousehold = storedPending?.householdId || null;
+    let targetId = pendingHousehold || storedHousehold;
+    if (!households.some(household => household.id === targetId)) targetId = households[0]?.id || null;
+    if (targetId) {
+      activeHouseholdId = targetId;
+      try {
+        const householdData = await api(`/api/households/${encodeURIComponent(targetId)}`);
+        applySharedResponse(householdData);
+        viewMode = pendingHousehold ? 'shared' : (storedMode === 'local' ? 'local' : 'shared');
+      } catch {
+        activeHouseholdId = null;
+        householdInfo = null;
+        sharedState = null;
+        viewMode = 'local';
+      }
+    } else {
+      viewMode = 'local';
+    }
+    persistViewMode();
+    fillSettings(activeState());
+    render();
+    renderHouseholdPanel();
+    if (viewMode === 'shared') startSharedPolling();
+  } catch {
+    sharedUnavailable = true;
+    renderHouseholdPanel();
+  }
+}
+
+get('auth-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  hideAuthError();
+  const name = get('auth-name').value.trim();
+  const email = get('auth-email').value.trim();
+  const password = get('auth-password').value;
+  if (!name) {
+    showAuthError('Add your name.');
+    get('auth-name').focus();
+    return;
+  }
+  if (!email) {
+    showAuthError('Add your email address.');
+    get('auth-email').focus();
+    return;
+  }
+  if (password.length < 8) {
+    showAuthError('Use a password with at least 8 characters.');
+    get('auth-password').focus();
+    return;
+  }
+  try {
+    const data = await api('/api/auth/register', { method: 'POST', body: { name, email, password } });
+    get('auth-password').value = '';
+    await afterAuth(data.user);
+    setHouseholdStatus('Account created. You are signed in.');
+  } catch (error) {
+    showAuthError(error.message);
+  }
+});
+
+get('auth-login').addEventListener('click', async () => {
+  hideAuthError();
+  const email = get('auth-email').value.trim();
+  const password = get('auth-password').value;
+  if (!email || !password) {
+    showAuthError('Enter your email and password.');
+    return;
+  }
+  try {
+    const data = await api('/api/auth/login', { method: 'POST', body: { email, password } });
+    get('auth-password').value = '';
+    await afterAuth(data.user);
+    setHouseholdStatus('Signed in.');
+  } catch (error) {
+    showAuthError(error.message);
+  }
+});
+
+get('sign-out').addEventListener('click', async () => {
+  try {
+    await api('/api/auth/logout', { method: 'POST' });
+  } catch {
+    // Signing out locally still restores the single-device ledger.
+  }
+  handleSignedOut();
+  setHouseholdStatus('');
+});
+
+get('create-household-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  setHouseholdError('');
+  const name = get('household-name-input').value.trim();
+  if (!name) {
+    setHouseholdError('Add a household name.');
+    get('household-name-input').focus();
+    return;
+  }
+  try {
+    const data = await api('/api/households', { method: 'POST', body: { name } });
+    applySharedResponse(data);
+    activeHouseholdId = data.household.id;
+    viewMode = 'shared';
+    persistViewMode();
+    get('household-name-input').value = '';
+    get('create-household-details').open = false;
+    get('accept-invite-details').open = false;
+    get('transfer-confirm-box').hidden = true;
+    fillSettings(sharedState);
+    render();
+    renderHouseholdPanel();
+    startSharedPolling();
+    setHouseholdStatus(`Household “${data.household.name}” created. Set monthly limits in Budget, then invite a member.`);
+    if (window.location.hash !== '#household-section') window.location.hash = '#household-section';
+  } catch (error) {
+    setHouseholdError(error.message);
+  }
+});
+
+get('create-invite').addEventListener('click', async () => {
+  if (!activeHouseholdId || !householdInfo) return;
+  setHouseholdError('');
+  const minutes = Number(get('invite-expiry').value) || 1440;
+  try {
+    const data = await api(`/api/households/${encodeURIComponent(activeHouseholdId)}/invites`, {
+      method: 'POST',
+      body: { expiresInMinutes: minutes },
+    });
+    const token = data.invite.token;
+    const url = `${window.location.origin}${window.location.pathname}?invite=${encodeURIComponent(token)}#household-section`;
+    lastInvite = { householdId: activeHouseholdId, token, url, expiresAt: data.invite.expiresAt };
+    renderHouseholdPanel();
+    setHouseholdStatus(`Invite created. It expires ${new Date(data.invite.expiresAt).toLocaleString('en-IN')}.`);
+  } catch (error) {
+    setHouseholdError(error.message);
+  }
+});
+
+get('copy-invite').addEventListener('click', async () => {
+  if (!lastInvite) return;
+  const copied = await copyToClipboard(lastInvite.url);
+  setHouseholdStatus(copied ? 'Invite link copied.' : `Couldn’t copy automatically. Invite link: ${lastInvite.url}`);
+});
+
+get('accept-invite-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  hideInviteError();
+  setHouseholdError('');
+  const raw = get('invite-token').value.trim();
+  if (!raw) {
+    showInviteError('Paste the invite link or code.');
+    get('invite-token').focus();
+    return;
+  }
+  let token = raw;
+  try {
+    if (/^https?:\/\//i.test(raw)) {
+      const url = new URL(raw);
+      token = url.searchParams.get('invite') || raw;
+    } else if (raw.includes('invite=')) {
+      const query = raw.slice(raw.indexOf('?') + 1).split('#')[0];
+      token = new URLSearchParams(query).get('invite') || raw;
+    }
+  } catch {
+    token = raw;
+  }
+  try {
+    const data = await api('/api/invites/accept', { method: 'POST', body: { token } });
+    applySharedResponse(data);
+    activeHouseholdId = data.household.id;
+    viewMode = 'shared';
+    pendingInviteToken = '';
+    get('invite-token').value = '';
+    get('accept-invite-details').open = false;
+    get('transfer-confirm-box').hidden = true;
+    persistViewMode();
+    const url = new URL(window.location.href);
+    url.searchParams.delete('invite');
+    window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash || '#household-section'}`);
+    fillSettings(sharedState);
+    render();
+    renderHouseholdPanel();
+    startSharedPolling();
+    setHouseholdStatus(`Joined “${data.household.name}”. New expenses are attributed to ${currentUser.name}.`);
+  } catch (error) {
+    showInviteError(error.message);
+  }
+});
+
+get('invite-token').addEventListener('input', hideInviteError);
+get('auth-form').addEventListener('input', hideAuthError);
+
+get('transfer-local').addEventListener('click', () => {
+  if (!activeHouseholdId || !householdInfo) return;
+  setHouseholdError('');
+  get('transfer-confirm-box').hidden = false;
+  get('transfer-confirm').focus();
+});
+
+get('transfer-cancel').addEventListener('click', () => {
+  get('transfer-confirm-box').hidden = true;
+});
+
+get('transfer-confirm').addEventListener('click', async () => {
+  if (!activeHouseholdId || !householdInfo) return;
+  setHouseholdError('');
+  try {
+    const data = await api(`/api/households/${encodeURIComponent(activeHouseholdId)}/import`, {
+      method: 'POST',
+      body: {
+        confirm: true,
+        state: {
+          limitsConfigured: state.limitsConfigured === true,
+          limits: state.limits,
+          goal: state.goal,
+          entries: state.entries,
+        },
+      },
+    });
+    applySharedResponse(data);
+    get('transfer-confirm-box').hidden = true;
+    viewMode = 'shared';
+    persistViewMode();
+    fillSettings(sharedState);
+    render();
+    renderHouseholdPanel();
+    startSharedPolling();
+    const parts = [];
+    if (data.budgetImported) parts.push('monthly limits and goal');
+    parts.push(`${data.importedEntries} expense${data.importedEntries === 1 ? '' : 's'}`);
+    if (data.skippedEntries > 0) parts.push(`${data.skippedEntries} already present`);
+    setHouseholdStatus(`Copied ${parts.join(', ')} to ${data.household.name}. This device’s ledger is unchanged.`);
+  } catch (error) {
+    setHouseholdError(error.message);
+  }
+});
+
+get('household-select').addEventListener('change', async event => {
+  const value = event.target.value;
+  if (value === 'local') await switchView('local');
+  else await switchView('shared', value);
 });
 
 /* ---------- Return-to-app detection ---------- */
@@ -1687,6 +2507,7 @@ document.addEventListener('visibilitychange', () => {
     showReturned();
     persistHandoff();
   }
+  if (!document.hidden && sharedEnabled && viewMode === 'shared') refreshShared();
 });
 
 window.addEventListener('pagehide', () => {
@@ -1727,13 +2548,50 @@ window.addEventListener('focus', () => {
     showReturned();
     persistHandoff();
   }
+  if (sharedEnabled && viewMode === 'shared') refreshShared();
 });
+
+/* ---------- Screen navigation ---------- */
+
+const screens = ['home-section', 'budget-section', 'checkout-section', 'activity-section', 'household-section', 'goal-section'];
+
+function renderScreen() {
+  const hash = window.location.hash.slice(1);
+  const active = hash === 'log-expense' ? 'activity-section'
+    : screens.includes(hash) ? hash : 'home-section';
+
+  for (const id of screens) get(id).hidden = id !== active;
+  for (const link of document.querySelectorAll('.app-nav a')) {
+    if (link.hash === `#${active}`) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  }
+
+  if (active !== 'checkout-section') stopCamera();
+  if (hash === 'log-expense') {
+    leaveSample();
+    get('log-expense').open = true;
+  }
+  if (active === 'household-section') renderHouseholdPanel();
+}
+
+window.addEventListener('hashchange', renderScreen);
 
 /* ---------- Boot ---------- */
 
+const urlParams = new URLSearchParams(window.location.search);
+pendingInviteToken = urlParams.get('invite') || '';
+if (pendingInviteToken && !window.location.hash) {
+  window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#household-section`);
+}
+
 render();
 
-const storedPending = loadPending();
+storedPending = loadPending();
+if (storedPending && !window.location.hash) {
+  window.history.replaceState(null, '', '#checkout-section');
+}
+renderScreen();
+renderHouseholdPanel();
 if (storedPending) {
   handoff = {
     purchase: storedPending.purchase,
@@ -1741,6 +2599,7 @@ if (storedPending) {
     stage: 'returned',
     restored: true,
     startedAt: storedPending.startedAt,
+    householdId: storedPending.householdId ?? null,
     handoffResult: buildHandoff(storedPending.purchase.upi, storedPending.purchase.amount),
   };
   purchase = storedPending.purchase;
@@ -1751,3 +2610,4 @@ if (storedPending) {
   showScanStart();
 }
 if (loadWarning) get('status').textContent = loadWarning;
+if (sharedEnabled) initShared();
